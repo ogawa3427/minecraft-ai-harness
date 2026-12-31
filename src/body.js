@@ -457,7 +457,12 @@ class Body extends EventEmitter {
     else if (item === null) await this.emptyHand()
     const a = this.aim(pos)
     if (sneak) { bot.setControlState('sneak', true); await sleep(80) }
-    try { await bot.activateBlock(bot.blockAt(pos), a.face, a.local) } finally { if (sneak) bot.setControlState('sneak', false) }
+    try {
+      if (item === 'bucket' && /^(water|lava)$/.test(bot.blockAt(pos).name)) { // 液体は「ブロックを押す」では汲めない。見て、手の物を使う
+        await bot.lookAt(a.point, true); await sleep(120)
+        bot.activateItem()
+      } else await bot.activateBlock(bot.blockAt(pos), a.face, a.local)
+    } finally { if (sneak) bot.setControlState('sneak', false) }
     await sleep(350)
   }
 
