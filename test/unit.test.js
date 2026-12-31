@@ -1,0 +1,54 @@
+'use strict'
+// サーバーなしで動く試験
+const test = require('node:test')
+const assert = require('node:assert')
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const zlib = require('zlib')
+const forge = require('../src/forge')
+const { PackData } = require('../src/packdata')
+const { load } = require('../src/profile')
+const registry = () => require('prismarine-registry')('1.20.1')
+
+test('VarIntの往復', () => {
+  for (const v of [0, 1, 127, 128, 300, 2097151, 2147483647]) assert.equal(forge.readVarInt(forge.writeVarInt(v), 0).value, v)
+  assert.throws(() => forge.readVarInt(Buffer.from([0x80]), 0))
+})
+test('MOD一覧への返事はMOD名とチャンネルを返す', () => {
+  const s = forge.writeString; const n = forge.writeVarInt
+  const { mods, reply } = forge.modListReply(Buffer.concat([n(2), s('a'), s('b'), n(1), s('ch'), s('1'), n(1), s('reg')]))
+  assert.deepEqual(mods, ['a', 'b'])
+  assert.deepEqual(reply, Buffer.concat([n(2), s('a'), s('b'), n(1), s('ch'), s('1'), n(1), s('reg'), s('')]))
+})
+test('Forgeの画面を open_window に直す', () => {
+  const EventEmitter = require('events'); const c = new EventEmitter(); const got = []
+  forge.installMenus(c)
+  c.on('open_window', p => got.push(p)); c.on('window_items', () => got.push('items'))
+  const data = Buffer.concat([Buffer.from([1]), forge.writeVarInt(200), forge.writeVarInt(3), forge.writeString('"x"'), forge.writeVarInt(0)])
+  c.emit('custom_payload', { channel: 'fml:play', data })
+  c.emit('window_items', { windowId: 3, items: new Array(41) })
+  assert.equal(got[0].slotCount, 5); assert.equal(got[0].windowId, 3); assert.equal(got[1], 'items')
+})
+test('パックなしでも名前と作り方を引ける', () => {
+  const p = new PackData(); p.inject(registry())
+  assert.equal(p.resolve('iron_ingot', 'item'), 'iron_ingot')
+  assert.throws(() => p.resolve('そんな物はない', 'item'), /見つからない/)
+  assert.ok(p.byResult.get(p.registry.itemsByName.chest.id).length)
+})
+test('MODのブロックとアイテムを足し、日本語名で引ける', () => {
+  const r = registry(); const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mch-')), 'p.json.gz')
+  fs.writeFileSync(f, zlib.gzipSync(JSON.stringify({
+    blocks: [{ n: 'm:box', id: 5000, s: 30000, c: 2, d: 30001, p: [['on', ['true', 'false']]], sh: [0, 1], h: 2, t: 1, mt: 'pickaxe', l: ['機械の箱', 'Box', ''] }],
+    shapes: [[], [[0, 0, 0, 1, 0.5, 1]]], items: [{ n: 'm:box', id: 6000, m: 64, l: ['機械の箱', 'Box', ''] }], entities: {}, itemTags: {}, recipes: [{ i: 'x', t: 'minecraft:crafting', r: 6000, c: 1, g: [[1]] }]
+  })))
+  const p = new PackData(f); p.inject(r)
+  assert.equal(p.resolve('機械の箱', 'block'), 'm:box')
+  const Block = require('prismarine-block')(r); const b = Block.fromStateId(30001, 0)
+  assert.equal(b.name, 'm:box'); assert.deepEqual(b.shapes, [[0, 0, 0, 1, 0.5, 1]]); assert.equal(b.getProperties().on, false)
+})
+test('設定ファイルの間違いを起動前に断る', () => {
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mch-')), 'x.json')
+  fs.writeFileSync(f, JSON.stringify({ username: 'だめ', server: { host: 'x' } })); assert.throws(() => load(f), /username/)
+  fs.writeFileSync(f, JSON.stringify({ username: 'ok', server: { host: 'x' }, edit: 'どこでも' })); assert.throws(() => load(f), /edit/)
+})
