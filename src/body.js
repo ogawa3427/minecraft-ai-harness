@@ -412,7 +412,8 @@ class Body extends EventEmitter {
     return block.name
   }
 
-  async place (name, pos, { signal, against } = {}) {
+  /** facing を渡すと、置く物の正面がその方角を向く（自分は反対を向いて置く） */
+  async place (name, pos, { signal, against, facing } = {}) {
     const bot = this.need()
     this.allowed(pos, '置くこと')
     const now = this.at(pos)
@@ -430,7 +431,9 @@ class Body extends EventEmitter {
       const before = now.stateId
       bot.setControlState('sneak', true)
       await sleep(80)
-      try { await bot._genericPlace(ref, face, { swingArm: 'right' }) } catch (e) { lastError = e.message } finally { bot.setControlState('sneak', false) }
+      const yaw = { south: 0, east: Math.PI / 2, north: Math.PI, west: -Math.PI / 2 }[facing]
+      if (yaw !== undefined) { await bot.look(yaw, 0, true); await sleep(120) }
+      try { await bot._genericPlace(ref, face, { swingArm: 'right', ...(yaw !== undefined && { forceLook: 'ignore' }) }) } catch (e) { lastError = e.message } finally { bot.setControlState('sneak', false) }
       if (await this.waitBlock(pos, b => b && b.stateId !== before, 1500)) {
         await sleep(100) // サーバーの取り消しが遅れて届くことがある
         const b = bot.blockAt(pos)

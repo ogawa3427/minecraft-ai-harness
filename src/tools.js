@@ -404,6 +404,25 @@ function make (body) {
       return each(todo, ctx, v => body.place(name, v, ctx))
     })
 
+  action('sign', '看板を置いて文字を書く。item を省くと、もうある看板を書き直す。', {
+    pos: POS, text: str('書く文字。\\n で改行、4行まで'), item: str('置く看板。省くと置かない'), facing: str('正面の方角 north/south/east/west')
+  }, ['pos', 'text'], a => `看板 ${a.text}`, async (a, ctx) => {
+    const v = pos(a.pos); const bot = body.need(); const text = String(a.text)
+    if (text.split('\n').length > 4 || text.split('\n').some(l => l.length > 45)) throw new Error('4行、1行45文字まで')
+    if (a.facing && !['north', 'south', 'east', 'west'].includes(a.facing)) throw new Error('facing は north/south/east/west')
+    if (a.item) await body.place(item(a.item), v, { ...ctx, facing: a.facing })
+    else {
+      if (!/sign/.test(body.at(v).name)) throw new Error('そこに看板がない')
+      body.allowed(v, '書くこと')
+      await body.use(v, { item: null, signal: ctx.signal }) // 書く権利は、開いた人にだけ渡る
+    }
+    await new Promise(resolve => setTimeout(resolve, 300))
+    bot.updateSign(body.at(v), text)
+    await new Promise(resolve => setTimeout(resolve, 400))
+    const b = body.at(v)
+    return { block: show(b.name), state: b.getProperties(), sent: text }
+  })
+
   action('use', 'ブロックを右クリックする。レバー・扉・ボタン、道具を使う（クワで耕す、種をまく、鍋に入れる など）。画面のある箱や機械は container を使う。',
     { pos: POS, item: str('手に持つ物。省略で素手'), sneak: { type: 'boolean' }, times: num('回数（既定1）') }, ['pos'],
     a => `使う ${a.pos}`, async (a, { signal }) => {
