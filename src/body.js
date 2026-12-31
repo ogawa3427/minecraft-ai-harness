@@ -368,6 +368,8 @@ class Body extends EventEmitter {
     await this.approach(pos, { signal })
     const tool = await this.tool(block)
     if (block.harvestTools && !block.harvestTools[tool?.type]) throw new Error(`${this.pack.show(block.name)} は今の道具で掘るとアイテムが落ちない（合う${block.material?.split('/')[1] || '道具'}が要る）`)
+    const kind = (block.material || '').match(/mineable\/(\w+)/)?.[1]
+    if (this.profile.proper_tool && kind && !tool?.name.endsWith('_' + kind)) throw new Error(`${this.pack.show(block.name)} に合う道具（${kind}）を持っていないので壊さない`)
     const state = block.stateId
     signal?.addEventListener('abort', () => bot.stopDigging(), { once: true })
     await bot.dig(block, true)
