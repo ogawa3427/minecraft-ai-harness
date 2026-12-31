@@ -164,9 +164,40 @@ class Body extends EventEmitter {
     return m
   }
 
+  /** 目のあたりが水か */
+  under () { return /water|kelp|seagrass/.test(this.bot.blockAt(this.bot.entity.position.offset(0, 1.62, 0))?.name || '') }
+
+  /** 水中の相手へまっすぐ泳ぐ。経路探索は潜れないため。息は10秒までにし、水面で吸い直す。届いたら true */
+  async swimTo (target, reach, { signal, timeout = 15000 } = {}) {
+    const bot = this.bot
+    const end = Date.now() + timeout
+    let dry = Date.now(); let breath = 0; let rising = false
+    bot.pathfinder.setGoal(null)
+    this.swimming = true
+    try {
+      while (Date.now() < end && target.isValid !== false) {
+        signal?.throwIfAborted()
+        const me = bot.entity.position
+        const aim = target.position.offset(0, (target.height || 1) / 2, 0)
+        const now = Date.now()
+        if (this.under()) { breath = 0; if (now - dry > 10000) rising = true } else {
+          breath ||= now
+          if (!rising || now - breath > 2500) { rising = false; dry = now }
+        }
+        if (!rising && aim.distanceTo(me.offset(0, 1.62, 0)) <= reach) return true
+        await bot.lookAt(aim, true)
+        bot.setControlState('forward', !rising && Math.hypot(aim.x - me.x, aim.z - me.z) > 0.8)
+        bot.setControlState('jump', rising || aim.y > me.y + 1.2)
+        await sleep(50)
+      }
+      return false
+    } finally { this.swimming = false; bot.clearControlStates() }
+  }
+
   /** 水の中で歩いていないときは、沈んで溺れないように浮き続ける */
   float () {
     const bot = this.bot
+    if (this.swimming) return
     const up = !!bot.entity?.isInWater && !bot.pathfinder.isMoving()
     if (up) bot.setControlState('jump', true)
     else if (this.floating && !bot.pathfinder.isMoving()) bot.setControlState('jump', false)
@@ -255,7 +286,8 @@ class Body extends EventEmitter {
         if (signal?.aborted || Date.now() > deadline) break
         await this.openDoorAhead()
         const p = bot.entity.position
-        if (p.distanceTo(last) > 0.4) { last = p.clone(); still = Date.now() }
+        // 水面での浮き沈みは、進んだうちに入れない
+        if (Math.hypot(p.x - last.x, p.z - last.z) > 0.4 || Math.abs(p.y - last.y) > 1.2) { last = p.clone(); still = Date.now() }
         if (Date.now() - still > 6000) { failure = '6秒間進めなかった'; break }
       }
       if (!settled) { bot.pathfinder.setGoal(null); await Promise.race([run, sleep(1000)]) }

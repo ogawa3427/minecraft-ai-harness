@@ -598,20 +598,31 @@ function make (body) {
     if (a.item) await body.hold(a.item)
     else if (weapon) await bot.equip(weapon, 'hand')
     const end = Date.now() + 40000
-    while (bot.entities[t.id] && t.isValid !== false) {
-      signal.throwIfAborted()
-      if (Date.now() > end) throw new Error('40秒で倒せなかった')
-      if (bot.health < 7) throw new Error(`体力が ${bot.health.toFixed(0)} なのでやめた`)
-      if (t.position.distanceTo(bot.entity.position) > 3) {
-        // 相手は動くので、一度たどり着けなくても時間内なら追い直す
-        try { await body.goNear(t.position.floored(), 2, { signal, timeout: 8000 }) } catch { signal.throwIfAborted(); await sleep(200) }
-        if (!bot.entities[t.id]) break
-        if (t.position.distanceTo(bot.entity.position) > 3.5) continue
+    let dead = false
+    const onDead = e => { if (e.id === t.id) dead = true }
+    bot.on('entityDead', onDead)
+    try {
+      while (!dead && bot.entities[t.id] && t.isValid !== false) {
+        signal.throwIfAborted()
+        if (Date.now() > end) throw new Error('40秒で倒せなかった')
+        if (bot.health < 7) throw new Error(`体力が ${bot.health.toFixed(0)} なのでやめた`)
+        if (t.position.distanceTo(bot.entity.position) > 3) {
+          if (bot.entity.isInWater && bot.blockAt(t.position)?.name === 'water') {
+            if (!await body.swimTo(t, 2.8, { signal, timeout: Math.max(0, end - Date.now()) })) continue
+          } else {
+            // 相手は動くので、一度たどり着けなくても時間内なら追い直す
+            try { await body.goNear(t.position.floored(), 2, { signal, timeout: 8000 }) } catch { signal.throwIfAborted(); await sleep(200) }
+          }
+          if (!bot.entities[t.id]) break
+          if (t.position.distanceTo(bot.entity.position) > 3.5) continue
+        }
+        await bot.lookAt(t.position.offset(0, (t.height || 1) * 0.6, 0), true)
+        bot.attack(t)
+        await sleep(650)
       }
-      await bot.lookAt(t.position.offset(0, (t.height || 1) * 0.6, 0), true)
-      bot.attack(t)
-      await sleep(650)
-    }
+    } finally { bot.removeListener('entityDead', onDead) }
+    // 遠くへ行っただけでも見えなくなるので、死んだのを見たときだけ倒したと言う
+    if (!dead) throw new Error(`${t.name} を見失った（倒していない）`)
     return { defeated: t.name, health: bot.health }
   })
 
