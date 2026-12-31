@@ -623,6 +623,7 @@ class Body extends EventEmitter {
     const bot = this.need()
     const start = this.counts()[name] || 0
     const made = () => (this.counts()[name] || 0) - start
+    let retried = false
     while (made() < count) {
       signal?.throwIfAborted()
       const plan = this.planCraft(name)
@@ -648,6 +649,11 @@ class Body extends EventEmitter {
         await this.withWindow(table.position, { signal }, w => this.fillGrid(w, 3, width, plan.cells, times, name))
       } else await this.fillGrid(bot.inventory, 2, width, plan.cells, times, name)
       await sleep(250)
+      if (made() <= before && !retried) { // 並べた材料がサーバーとずれて完成品が出ないことがある。材料は戻っているので一度だけやり直す
+        retried = true
+        await sleep(500)
+        continue
+      }
       if (made() <= before) throw new Error(`${this.pack.show(name)} を作れなかった（レシピ ${r.i} を並べたが完成品が出ない）`)
     }
     return made()
