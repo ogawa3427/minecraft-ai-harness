@@ -9,6 +9,7 @@ const crypto = require('crypto')
 const { load, runtimeFile } = require('./profile')
 const { Body } = require('./body')
 const { make } = require('./tools')
+const { View } = require('./view')
 
 const profile = load(process.argv[2] || process.env.MCH_PROFILE)
 const rt = runtimeFile(profile)
@@ -26,11 +27,13 @@ const log = m => console.log(`${new Date().toISOString()} ${m}`)
 const token = crypto.randomBytes(24).toString('hex')
 const body = new Body(profile, log)
 const tools = make(body)
+const view = new View(body, tools) // 人が見る画面(src/dashboard.js)用
 
 const server = http.createServer((req, res) => {
   const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)) }
   if (req.headers.authorization !== `Bearer ${token}`) return send(401, { error: '合言葉が違う' })
   if (req.method === 'GET' && req.url === '/tools') return send(200, { profile: profile.name, rules: profile.rules || [], tools: tools.list() })
+  if (req.method === 'GET' && req.url === '/view') return view.state().then(s => send(200, s), e => send(500, { error: e.message }))
   if (req.method === 'POST' && req.url === '/quit') { send(200, { ok: true }); return quit() }
   if (req.method !== 'POST' || req.url !== '/call') return send(404, { error: 'ない窓口' })
   let raw = ''
@@ -40,7 +43,7 @@ const server = http.createServer((req, res) => {
     let m
     try { m = JSON.parse(raw) } catch { return send(400, { error: 'JSONではない' }) }
     const t0 = Date.now()
-    const r = await tools.call(m.tool, m.args)
+    const r = await view.call(m.tool, m.args)
     log(`${m.tool} ${JSON.stringify(m.args || {}).slice(0, 200)} → ${r.ok ? 'ok' : r.error || r.state} (${Date.now() - t0}ms)`)
     send(200, r)
   })

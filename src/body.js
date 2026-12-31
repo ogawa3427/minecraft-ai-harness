@@ -7,6 +7,7 @@ const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
 const { PackData, short, TOOL_ORDER } = require('./packdata')
 const forge = require('./forge')
+const { MeTerminal } = require('./me')
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const REACH = 4.2
@@ -80,7 +81,12 @@ class Body extends EventEmitter {
     })
     if (isForge) {
       forge.installHandshake(bot._client, mods => { this.mods = mods })
-      forge.installMenus(bot._client, type => { this.lastMenu = type })
+      this.me = new MeTerminal(this)
+      forge.installMenus(bot._client, {
+        onOpen: type => { this.lastMenu = type },
+        mine: () => bot.inventory.slots.slice(9, 45).map(i => i && [i.type, i.count]),
+        me: this.me
+      })
     }
     bot.once('inject_allowed', () => {
       try { this.pack.inject(bot.registry) } catch (e) { this.stopping = true; this.fatal = e.message; end(`パックのデータが合わない: ${e.message}`) }
@@ -182,14 +188,16 @@ class Body extends EventEmitter {
   }
 
   /** 目から見えて手が届く点。無ければ null。壁越しの操作を防ぐ要 */
-  aim (pos, eye = this.bot.entity.position.offset(0, EYE, 0), reach = REACH) {
+  aim (pos, eye = this.bot.entity.position.offset(0, EYE, 0), reach = REACH, only = null) {
     const block = this.bot.blockAt(pos)
     if (!block) return null
-    const boxes = block.shapes?.length ? block.shapes : [[0.2, 0, 0.2, 0.8, 0.6, 0.8]]
+    // AE2のケーブルは、端末などの部品が面に付く。部品の形は届かないので、面そのものを狙う
+    const boxes = block.name === 'ae2:cable_bus' ? [[0, 0, 0, 1, 1, 1]] : block.shapes?.length ? block.shapes : [[0.2, 0, 0.2, 0.8, 0.6, 0.8]]
     let best = null
     for (const [x1, y1, z1, x2, y2, z2] of boxes) {
       const mid = new Vec3((x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2)
       for (const face of FACES) {
+        if (only && !only.equals(face)) continue
         const local = new Vec3(
           face.x ? (face.x > 0 ? x2 : x1) : mid.x,
           face.y ? (face.y > 0 ? y2 : y1) : mid.y,
@@ -577,4 +585,4 @@ class Body extends EventEmitter {
   }
 }
 
-module.exports = { Body, Cancelled, sleep, fmt, AIR, Vec3, goals, short, REACH }
+module.exports = { FACES, Body, Cancelled, sleep, fmt, AIR, Vec3, goals, short, REACH }

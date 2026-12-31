@@ -404,6 +404,40 @@ function make (body) {
       })
     })
 
+  action('me', 'AE2の倉庫(ME)を端末から使う。探す・取り出す・しまう。端末は自動で探す（32マス以内）か pos で指定。何も指定しなければ多い順に一覧。',
+    { search: str('探す物。名前の一部でよい'), take: { ...STACKS, description: '取り出す物。count は必ず書く' }, put: { ...STACKS, description: 'しまう物' }, pos: POS, limit: num('一覧の最大数（既定40）') }, [],
+    () => 'ME倉庫', async (a, { signal }) => {
+      const spots = a.pos ? [pos(a.pos)] : body.bot.findBlocks({ matching: b => b.name === 'ae2:cable_bus', maxDistance: 32, count: 40 })
+      return body.me.use(spots, signal, async me => {
+        const out = {}; const bad = []
+        const pick = q => { // 倉庫にある物から選ぶ
+          const all = body.pack.search(q, 'item', 200); const here = all.filter(n => me.count(n) > 0)
+          if (here.length === 1) return here[0]
+          if (!here.length) throw new Error(`「${q}」は倉庫にない${out.took ? '。ここまで取った: ' + JSON.stringify(out.took) : ''}`)
+          throw new Error(`「${q}」は候補が複数: ${here.slice(0, 12).map(n => `${show(n)}×${me.count(n)}`).join('、')}`)
+        }
+        for (const o of a.take || []) {
+          if (!(o.count > 0)) throw new Error('take には count が要る')
+          const n = pick(o.item); const got = await me.take(n, o.count, signal)
+          ;(out.took ||= {})[show(n)] = got
+          if (got < o.count) bad.push(`${show(n)} は ${got}/${o.count} だけ取れた`)
+        }
+        for (const o of a.put || []) {
+          const n = item(o.item); const want = o.count ?? me.bag(n); const sent = await me.put(n, want, signal)
+          ;(out.put ||= {})[show(n)] = sent
+          if (sent < want || !want) bad.push(`${show(n)} は ${sent}/${want || 1} だけしまえた`)
+        }
+        if (bad.length) throw new Error(bad.join('。'))
+        if (a.search || !(a.take || a.put)) {
+          const names = a.search && new Set(body.pack.search(a.search, 'item', 500))
+          const list = me.list().filter(e => !names || names.has(e.name)).sort((x, y) => y.count - x.count)
+          out.kinds = list.length
+          out.stored = Object.fromEntries(list.slice(0, a.limit || 40).map(e => [show(e.name), e.count + (e.craftable ? '（自動で作れる）' : '')]))
+        }
+        return out
+      })
+    })
+
   action('craft', '作業台か手元で作る。3×3なら32マス以内の作業台まで歩く。材料が足りなければ、何がいくつ足りないかを返す。', { item: ITEM, count: num('欲しい個数（既定1）') }, ['item'],
     a => `作る ${a.item}`, async (a, { signal }) => {
       const name = item(a.item)
@@ -520,7 +554,7 @@ function make (body) {
   }, false)
 
   // ---- まとめて ----
-  tool('do', '複数の道具を順に実行する。往復を減らすため、手順が決まっているときはこれを使う。失敗したらそこで止まり、どこまでできたかを返す。使える道具: go, dig, place, use, container, craft, collect, eat, sleep, give, attack, chat',
+  tool('do', '複数の道具を順に実行する。往復を減らすため、手順が決まっているときはこれを使う。失敗したらそこで止まり、どこまでできたかを返す。使える道具: go, dig, place, use, container, me, craft, collect, eat, sleep, give, attack, chat',
     { steps: { type: 'array', items: { type: 'object', properties: { tool: str('道具の名前'), args: { type: 'object' } }, required: ['tool'] }, minItems: 1, maxItems: 40 }, wait: WAIT }, ['steps'], async a => {
       a.steps.forEach((s, i) => {
         if (!tools[s.tool] || !steps[s.tool]) throw new Error(`手順${i + 1}: ${s.tool} は do では使えない`)

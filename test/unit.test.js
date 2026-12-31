@@ -23,11 +23,11 @@ test('MOD一覧への返事はMOD名とチャンネルを返す', () => {
 })
 test('Forgeの画面を open_window に直す', () => {
   const EventEmitter = require('events'); const c = new EventEmitter(); const got = []
-  forge.installMenus(c)
+  forge.installMenus(c, { mine: () => new Array(36).fill(null) })
   c.on('open_window', p => got.push(p)); c.on('window_items', () => got.push('items'))
   const data = Buffer.concat([Buffer.from([1]), forge.writeVarInt(200), forge.writeVarInt(3), forge.writeString('"x"'), forge.writeVarInt(0)])
   c.emit('custom_payload', { channel: 'fml:play', data })
-  c.emit('window_items', { windowId: 3, items: new Array(41) })
+  c.emit('window_items', { windowId: 3, items: new Array(41).fill({ present: false }) })
   assert.equal(got[0].slotCount, 5); assert.equal(got[0].windowId, 3); assert.equal(got[1], 'items')
 })
 test('パックなしでも名前と作り方を引ける', () => {

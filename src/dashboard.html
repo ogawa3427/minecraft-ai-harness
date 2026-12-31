@@ -1,0 +1,56 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>マイクラの体</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f4f1,#171a18);--card:light-dark(#fff,#202522);--ink:light-dark(#1d2420,#e5e9e5);--sub:light-dark(#5c6860,#98a59c);--line:light-dark(#d9ded9,#343c37);--ok:light-dark(#1d7a46,#5cc98a);--bad:light-dark(#b3372b,#f08a7c)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,"Hiragino Sans",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0}h2{font-size:13px;margin:0 0 8px;color:var(--sub);font-weight:600}
+select{font:inherit}.ok{color:var(--ok)}.bad{color:var(--bad)}.sub{color:var(--sub)}
+main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;padding:12px 16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;min-width:0}
+.col{display:grid;gap:12px;align-content:start;min-width:0}canvas{width:100%;display:block;image-rendering:pixelated;border-radius:4px}
+#tip{min-height:1.5em}ul{list-style:none;margin:0;padding:0}li{padding:3px 0;overflow-wrap:anywhere}li+li{border-top:1px solid var(--line)}
+#chat{max-height:260px;overflow:auto}#items{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:0 14px}#items li{display:flex;justify-content:space-between;gap:8px;border:0}
+time{color:var(--sub);font-variant-numeric:tabular-nums;margin-right:6px}meter{width:110px;vertical-align:middle}
+@media(max-width:800px){main{grid-template-columns:minmax(0,1fr)}}
+</style>
+<header><h1 id="who">…</h1><span id="link"></span><select id="pick" aria-label="見る体" hidden></select><span id="stat"></span></header>
+<main><div class="col"><section><h2 id="maph">地図</h2><canvas id="map" width="980" height="980"></canvas><div id="tip" class="sub">地図に触れるとブロック名が出る</div></section></div>
+<div class="col"><section><h2>していること</h2><ul id="calls"></ul></section><section><h2>チャット</h2><ul id="chat"></ul></section><section><h2 id="itemh">持ち物</h2><ul id="items"></ul></section><section><h2>人と出来事</h2><ul id="people"></ul></section><section><h2>この世界の決まり</h2><ul id="rules"></ul></section></div></main>
+<script>
+const $=i=>document.getElementById(i),el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e}
+const hm=t=>new Date(t).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit',second:'2-digit'})
+const fill=(id,rows,none)=>$(id).replaceChildren(...(rows.length?rows:[el('li',none,'sub')]))
+const line=(t,x,c)=>{const l=el('li',null,c);if(t)l.append(el('time',hm(t)));l.append(x);return l}
+let pick='',S=null
+const RULE=[[/water/,[63,118,190]],[/lava/,[224,102,30]],[/leaves|sapling/,[74,122,58]],[/grass|moss/,[112,158,84]],[/wheat|crop|cabbage|carrot|potato|rice|canola|tea_tree/,[196,176,70]],[/path/,[166,140,88]],[/dirt|farmland|mud/,[124,92,64]],[/sand/,[216,204,156]],[/snow|quartz|diorite/,[214,217,214]],[/bed$/,[190,80,90]],[/door|gate/,[222,150,60]],[/chest|barrel|drawer/,[205,130,40]],[/log|plank|oak|birch|spruce|wood/,[172,134,84]],[/^[a-z0-9_]+:/,[86,150,160]],[/stone|cobble|andesite|deepslate|granite/,[132,134,134]]]
+const color=n=>{const c=(RULE.find(r=>r[0].test(n))||[0,[150,146,140]])[1];let h=0;for(const k of n)h=(h*31+k.charCodeAt(0))|0;const d=(h%13);return c.map(v=>v+d)}
+function draw(s){const m=s.map,g=$('map').getContext('2d'),n=m.rows.length,q=980/n;g.fillStyle='#2b302d';g.fillRect(0,0,980,980)
+ const cs=m.names.map(a=>color(a[0]))
+ m.rows.forEach((r,z)=>r.forEach((v,x)=>{if(v<0)return;if(!v){g.fillStyle='#3a413d';g.fillRect(x*q,z*q,q+.5,q+.5);return}const up=v%2===0,c=cs[(v-1)>>1].map(k=>Math.round(k*(up?1:.55)));g.fillStyle=`rgb(${c})`;g.fillRect(x*q,z*q,q+.5,q+.5)}))
+ const P=p=>[(p[0]-m.x)*q,(p[2]-m.z)*q],inb=([x,y])=>x>=0&&y>=0&&x<=980&&y<=980
+ g.font='600 20px system-ui';g.textAlign='center';g.lineWidth=5
+ const label=(t,x,y,c)=>{g.strokeStyle='#000b';g.strokeText(t,x,y);g.fillStyle=c;g.fillText(t,x,y)}
+ const dot=(x,y,r,c)=>{g.beginPath();g.arc(x,y,r,0,7);g.fillStyle=c;g.fill();g.strokeStyle='#000b';g.lineWidth=2;g.stroke();g.lineWidth=5}
+ for(const c of s.creatures){const a=P(c.pos);if(inb(a))dot(...a,5,c.hostile?'#ff5a48':'#e8e8d8')}
+ for(const c of s.places){const a=P([c.pos[0]+.5,0,c.pos[2]+.5]);if(inb(a))label(c.name,a[0],a[1]+7,'#ffe08a')}
+ for(const c of s.players)if(c.pos){const a=P(c.pos);if(inb(a)){dot(...a,9,'#6fc3ff');label(c.name,a[0],a[1]-15,'#cfeaff')}}
+ const a=P(s.pos);g.save();g.translate(...a);g.rotate(-s.yaw);g.beginPath();g.moveTo(0,-17);g.lineTo(11,12);g.lineTo(-11,12);g.closePath();g.fillStyle='#7dff9b';g.strokeStyle='#000';g.lineWidth=3;g.fill();g.stroke();g.restore()}
+$('map').onpointermove=e=>{if(!S?.map)return;const b=e.target.getBoundingClientRect(),m=S.map,n=m.rows.length,x=Math.floor((e.clientX-b.left)/b.width*n),z=Math.floor((e.clientY-b.top)/b.height*n),v=m.rows[z]?.[x];if(v==null)return;const a=v>0?m.names[(v-1)>>1]:null;$('tip').textContent=`${m.x+x}, ${m.z+z}  `+(a?`${a[1]}（${a[0]}）`:v<0?'未読込':'何もない')}
+function show(d){const names=d.names||[];$('pick').hidden=names.length<2;if([...$('pick').options].map(o=>o.value).join()!==names.join())$('pick').replaceChildren(...names.map(n=>el('option',n)));if(d.name)$('pick').value=d.name
+ const s=S=d.state||null;$('who').textContent=s?s.username:d.name||'マイクラの体'
+ if(!s){$('link').textContent=d.error||'動いている体がない';$('link').className='bad';$('stat').textContent='';return}
+ $('link').textContent=s.online?'ゲーム内':`いない: ${s.reason}${s.retry_in?`（${s.retry_in}秒後に再試行）`:''}`;$('link').className=s.online?'ok':'bad'
+ fill('calls',s.calls.map(c=>{const l=line(c.at,`${c.tool} — ${c.state}${c.ms?` ${(c.ms/1000).toFixed(1)}秒`:''}${c.progress&&c.state==='実行中'?` ${c.progress}`:''}`,c.state==='失敗'?'bad':'');l.append(el('div',c.error||c.args,c.error?'bad':'sub'));return l}).slice(0,8),'まだ何もしていない')
+ const box=$('chat'),end=box.scrollHeight-box.scrollTop-box.clientHeight<30;fill('chat',s.chat.map(c=>line(c.at,`${c.from}: ${c.text}`)),'この本体が入ってからの発言はない');if(end)box.scrollTop=box.scrollHeight
+ fill('rules',[line(0,`掘る・置く: ${s.edit}`),...s.rules.map(r=>line(0,r))],'');const ev=s.events.map(e=>line(e.at,e.text,'bad'))
+ if(!s.online){$('stat').textContent='';fill('people',ev,'なし');return}
+ $('stat').replaceChildren();for(const[t,v]of[['体力',s.health],['満腹度',s.food]]){const m=el('meter');m.max=20;m.low=7;m.high=14;m.optimum=20;m.value=v;m.setAttribute('aria-label',t);$('stat').append(`${t} ${Math.round(v)} `,m,'　')}
+ $('stat').append(`${s.pos.map(Math.floor).join(', ')}　${s.day?'昼':'夜'}${s.rain?' 雨':''}${s.following?`　${s.following} について行き中`:''}`)
+ $('maph').textContent=`地図（上が北、高さ ${s.map.y} 付近、周囲24マス）`;draw(s)
+ $('itemh').textContent=`持ち物（空き ${s.free}枠${s.holding?`、手に ${s.holding}`:''}）`
+ fill('items',s.items.map(([id,l,c])=>{const r=el('li');r.title=id;r.append(el('span',l),el('b',c));return r}),'何も持っていない')
+ fill('people',[...s.players.map(p=>line(0,p.pos?`${p.name}　${p.pos.map(Math.floor).join(', ')}`:`${p.name}　遠くにいる`)),...ev],'誰もいない')}
+$('pick').onchange=e=>{pick=e.target.value;tick()}
+async function tick(){try{show(await(await fetch('/api?p='+encodeURIComponent(pick))).json())}catch(e){$('link').textContent='画面の配信が止まっている（'+e.message+'）';$('link').className='bad'}}
+tick();setInterval(()=>document.hidden||tick(),1000)
+</script></html>

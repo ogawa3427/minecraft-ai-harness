@@ -75,28 +75,94 @@ function installHandshake (client, onMods) {
 }
 
 const VANILLA_MENUS = 24 // 1.20.1 のバニラの画面は 0〜23
+const nbt = require('prismarine-nbt')
 
-function installMenus (client, onOpen) {
+/** 前から順に読む小さな読み取り器 */
+class Reader {
+  constructor (buf, pos = 0) { this.buf = buf; this.pos = pos }
+  byte () { return this.buf[this.pos++] }
+  bool () { return this.byte() !== 0 }
+  short () { const v = this.buf.readInt16BE(this.pos); this.pos += 2; return v }
+  int () { const v = this.buf.readInt32BE(this.pos); this.pos += 4; return v }
+  varint () { const r = readVarInt(this.buf, this.pos); this.pos = r.next; return r.value }
+  varlong () {
+    let v = 0n; let shift = 0n
+    for (;;) { const b = this.byte(); v |= BigInt(b & 0x7f) << shift; if (!(b & 0x80)) return BigInt.asIntN(64, v); shift += 7n }
+  }
+  nbt () {
+    if (this.buf[this.pos] === 0) { this.pos++; return undefined }
+    const r = nbt.protos.big.read(this.buf, this.pos, 'nbt', {}); this.pos += r.size; return r.value
+  }
+  /** 通常の通信のアイテム */
+  item (count = () => this.buf.readInt8(this.pos++)) {
+    if (!this.bool()) return { present: false }
+    return { present: true, itemId: this.varint(), itemCount: count(), nbtData: this.nbt() }
+  }
+  /** Sophisticated 系は個数が4バイト */
+  bigItem () { return this.item(() => this.int()) }
+}
+function writeVarLong (v) {
+  const out = []; v = BigInt.asUintN(64, BigInt(v))
+  do { let b = Number(v & 0x7fn); v >>= 7n; if (v) b |= 0x80; out.push(b) } while (v)
+  return Buffer.from(out)
+}
+const int32 = v => { const b = Buffer.alloc(4); b.writeInt32BE(v); return b }
+
+/**
+ * 画面の枠のうち、持ち物36枠が始まる位置。機械によっては後ろに強化枠が付くので、
+ * 今の持ち物と並びが合う所を探す（mine: 36枠の [番号,個数] か null）
+ */
+function playerStart (items, mine, step = 1) {
+  const last = items.length - 36
+  if (last <= 0) return Math.max(0, last)
+  for (let o = last; o >= 0; o -= 1) {
+    if (o % step) continue
+    if (mine.every((m, i) => { const t = items[o + i]; return m ? t.present && t.itemId === m[0] && t.itemCount === m[1] : !t.present })) return o
+  }
+  return last
+}
+
+/** hooks: { mine(): 持ち物36枠, onOpen(type), me: AE2の端末 (me.js) } */
+function installMenus (client, hooks = {}) {
   let waiting = null
+  let cut = null // 開いている画面で mineflayer に見せる枠数
   const emit = client.emit
-  client.emit = function (event, packet, ...rest) {
-    if (event === 'custom_payload' && packet?.channel === 'fml:play' && packet.data?.[0] === 1) {
-      try {
-        const type = readVarInt(packet.data, 1)
-        const id = readVarInt(packet.data, type.next)
-        const title = readString(packet.data, id.next)
-        waiting = { windowId: id.value, inventoryType: type.value, windowTitle: title.value }
-      } catch (e) { client.emit('error', new Error(`MODの画面を読めない: ${e.message}`)) }
-    } else if (event === 'open_window' && packet.inventoryType >= VANILLA_MENUS) {
-      waiting = { ...packet }
-      return true
-    } else if (event === 'window_items' && waiting && packet.windowId === waiting.windowId) {
-      const w = waiting
-      waiting = null
-      onOpen?.(w.inventoryType)
-      // 枠が36未満の画面（タンクだけ等）でも壊れないよう0で止める
-      emit.call(client, 'open_window', { ...w, slotCount: Math.max(0, packet.items.length - 36) })
+  const show = (w, items, packet) => {
+    waiting = null
+    const start = playerStart(items, hooks.mine?.() || [], w.step)
+    cut = { windowId: w.windowId, size: Math.min(items.length, start + 36) }
+    hooks.onOpen?.(w.inventoryType)
+    emit.call(client, 'open_window', { windowId: w.windowId, inventoryType: w.inventoryType, windowTitle: w.windowTitle, slotCount: start })
+    return emit.call(client, 'window_items', { ...packet, items: items.slice(0, cut.size) })
+  }
+  const sophisticated = data => {
+    const r = new Reader(data); const id = r.byte()
+    if (id === 3) { // SyncContainerStacks
+      const windowId = r.byte(); const stateId = r.varint(); const n = r.short()
+      const items = Array.from({ length: n }, () => r.bigItem())
+      const packet = { windowId, stateId, items, carriedItem: r.item() }
+      if (waiting?.windowId === windowId) show({ ...waiting, step: 9 }, items, packet)
+      else if (cut?.windowId === windowId) emit.call(client, 'window_items', { ...packet, items: items.slice(0, cut.size) })
+    } else if (id === 4) { // SyncSlotStack
+      const windowId = r.byte(); const stateId = r.varint(); const slot = r.short(); const item = r.bigItem()
+      if (cut?.windowId === windowId && slot < cut.size) emit.call(client, 'set_slot', { windowId, stateId, slot, item })
     }
+  }
+  client.emit = function (event, packet, ...rest) {
+    try {
+      if (event === 'custom_payload' && packet?.channel === 'fml:play' && packet.data?.[0] === 1) {
+        const r = new Reader(packet.data, 1)
+        const w = { inventoryType: r.varint(), windowId: r.varint() }
+        w.windowTitle = readString(packet.data, r.pos).value
+        if (hooks.me?.isTerminal(w.inventoryType)) hooks.me.opened(w)
+        else waiting = w
+      } else if (event === 'custom_payload' && packet?.channel === 'sophisticatedcore:channel') sophisticated(packet.data)
+      else if (event === 'custom_payload' && packet?.channel?.startsWith('ae2:')) hooks.me?.message(packet)
+      else if (hooks.me?.open && ['window_items', 'set_slot', 'close_window'].includes(event) && hooks.me.packet(event, packet)) return true
+      else if (event === 'open_window' && packet.inventoryType >= VANILLA_MENUS) { waiting = { ...packet }; return true } else if (event === 'window_items' && waiting && packet.windowId === waiting.windowId) return show(waiting, packet.items, packet)
+      else if (event === 'window_items' && cut?.windowId === packet.windowId) packet = { ...packet, items: packet.items.slice(0, cut.size) }
+      else if (event === 'set_slot' && cut?.windowId === packet.windowId && packet.slot >= cut.size) return true
+    } catch (e) { return emit.call(client, 'error', new Error(`MODの画面を読めない: ${e.message}`)) }
     return emit.call(client, event, packet, ...rest)
   }
 }
@@ -127,4 +193,4 @@ function installTolerantParser (client, onSkip) {
   wrap(client.deserializer)
 }
 
-module.exports = { installTolerantParser, installHandshake, installMenus, readVarInt, writeVarInt, wrap, unwrap, modListReply, writeString }
+module.exports = { Reader, writeVarLong, int32, playerStart, installTolerantParser, installHandshake, installMenus, readVarInt, writeVarInt, wrap, unwrap, modListReply, writeString }
