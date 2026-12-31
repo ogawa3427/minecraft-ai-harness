@@ -5,6 +5,8 @@
 const readline = require('readline')
 const { Client } = require('./client')
 const client = new Client(process.argv[2] || process.env.MCH_PROFILE)
+// 一覧を見せるだけではゲームに入らない。AIのセッションを開くたびに体が現れるのを防ぐ
+const { make } = require('./tools')
 const send = o => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\n')
 
 const GUIDE = `Minecraftの中に体を1つ持っている。最初に observe を呼ぶ。
@@ -24,7 +26,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
       return send({ id: m.id, result: { protocolVersion: m.params?.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'minecraft-ai-harness', version: '0.1.0' }, instructions: GUIDE + rules } })
     }
     if (m.method === 'ping') return send({ id: m.id, result: {} })
-    if (m.method === 'tools/list') { await client.ensure(); return send({ id: m.id, result: { tools: (await client.tools()).tools } }) }
+    if (m.method === 'tools/list') return send({ id: m.id, result: { tools: make({ profile: client.profile }).list() } })
     if (m.method === 'tools/call') {
       await client.ensure()
       const r = await client.call(m.params.name, m.params.arguments || {})
