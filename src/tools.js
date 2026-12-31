@@ -533,7 +533,13 @@ function make (body) {
       signal.throwIfAborted()
       const d = drops().filter(e => !skip.has(e.id)).sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
       if (!d || Date.now() > end) break
-      try { await body.goNear(d.position.floored(), 0, { signal, timeout: 8000 }) } catch (e) { signal.throwIfAborted() }
+      const wet = p => /water|kelp|seagrass/.test(bot.blockAt(p)?.name || '')
+      const sunk = wet(d.position) && wet(d.position.offset(0, 1, 0)) // 水底。経路探索では潜れない
+      try {
+        if (sunk) await body.goNear(d.position.floored(), 4, { signal, timeout: 8000 }).catch(() => signal.throwIfAborted())
+        if (sunk) await body.swimTo(d, 1.7, { signal, timeout: 12000 })
+        else await body.goNear(d.position.floored(), 0, { signal, timeout: 8000 })
+      } catch (e) { signal.throwIfAborted() }
       await sleep(400)
       skip.add(d.id)
     }
