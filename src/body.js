@@ -217,9 +217,18 @@ class Body extends EventEmitter {
   }
 
   // ---- 移動 ----
+  /** 寝ていたらベッドから出る。寝たままでは歩けない */
+  async wakeUp () {
+    if (!this.bot.isSleeping) return
+    await this.bot.wake()
+    for (let i = 0; i < 20 && this.bot.isSleeping; i++) await sleep(100)
+    if (this.bot.isSleeping) throw new Error('ベッドから出られない')
+  }
+
   /** goal へ歩く。signal で中断、固まったら1回だけやり直す */
   async walk (goal, { signal, timeout = 60000 } = {}) {
     const bot = this.need()
+    await this.wakeUp()
     const deadline = Date.now() + timeout
     let failure = null
     for (let attempt = 0; attempt < 3 && Date.now() < deadline; attempt++) {

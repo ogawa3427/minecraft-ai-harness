@@ -544,8 +544,13 @@ function make (body) {
 
   action('sleep', 'ベッドで寝る。', { bed: POS }, [], () => '寝る', async (a, { signal }) => {
     const bot = body.bot
-    const v = a.bed ? pos(a.bed) : bot.findBlock({ matching: b => /_bed$/.test(b.name), maxDistance: 32 })?.position
+    const own = a.bed || p.bed // 設定の bed が自分のベッド
+    const v = own ? pos(own) : bot.findBlock({ matching: b => /_bed$/.test(b.name), maxDistance: 32 })?.position
     if (!v) throw new Error('32マス以内にベッドがない')
+    if (own && !/_bed$/.test(body.at(v).name)) throw new Error('そこにベッドがない')
+    await body.wakeUp()
+    // サーバーは3マスより遠いベッドを断る。まず隣まで寄る
+    try { await body.goNear(v, 2, { signal, timeout: 15000 }) } catch (e) { signal.throwIfAborted() }
     await body.approach(v, { signal })
     try { await bot.sleep(bot.blockAt(v)) } catch (e) { throw new Error(`寝られない: ${e.message}`) }
     await sleep(500)
