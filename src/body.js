@@ -148,6 +148,8 @@ class Body extends EventEmitter {
     m.allowParkour = false
     m.canOpenDoors = false // 扉は walk() が自分で開ける
     m.maxDropDown = 3
+    // 畑は踏み荒らすので、ほかに道があれば避ける
+    m.exclusionAreasStep.push(b => b.name === 'farmland' || this.bot.blockAt(b.position.offset(0, -1, 0), false)?.name === 'farmland' ? 25 : 0)
     // 開けられる扉は通り道とみなす
     const doors = this.bot.registry.blocksArray.filter(b => this.isDoor(b.name))
     const real = m.getBlock.bind(m)

@@ -57,6 +57,7 @@ function make (body) {
   // ---- 作業の管理 ----
   function run (label, fn, wait = 45) {
     body.need()
+    stroll?.abort(new Cancelled('頼まれごとが来た'))
     if (current) throw new Error(`作業中（job ${current.id}: ${current.label}）。終わりを待つか stop で止めること`)
     const ac = new AbortController()
     const job = { id: ++jobSeq, label, startedAt: Date.now(), state: '実行中' }
@@ -65,10 +66,12 @@ function make (body) {
     jobs.delete(job.id - 50)
     const wasFollowing = body.following
     if (wasFollowing) stopFollow()
+    nextStroll = Date.now() + 40000
     body.cancel = why => ac.abort(new Cancelled(why))
     const progress = t => { job.progress = t }
     job.done = (async () => {
       try {
+        await strolling // 散歩の後始末が、新しい移動を取り消さないように
         job.result = await fn({ signal: ac.signal, progress })
         job.state = '完了'
       } catch (e) {
@@ -77,7 +80,7 @@ function make (body) {
       } finally {
         body.close()
         try { body.bot.clearControlStates() } catch {}
-        if (current === job) { current = null; body.cancel = null }
+        if (current === job) { current = null; body.cancel = null; nextStroll = Date.now() + 40000 }
         if (wasFollowing && !body.following && body.online && job.state !== '中止') startFollow(wasFollowing)
         job.seconds = Math.round((Date.now() - job.startedAt) / 100) / 10
       }
@@ -113,6 +116,40 @@ function make (body) {
     body.following = null
     clearInterval(body.followTimer)
     if (body.online) body.bot.pathfinder.setGoal(null)
+  }
+
+  // ---- 散歩 ----
+  let wander = p.wander ? { radius: 16, ...(p.wander === true ? {} : p.wander) } : null
+  let stroll = null
+  let strolling = null
+  let nextStroll = Date.now() + 30000
+  async function strollOnce () {
+    const bot = body.bot; const mine = stroll = new AbortController(); const signal = mine.signal
+    try {
+      const home = wander.center ? pos(wander.center) : (wander.from ||= bot.entity.position.floored())
+      for (let i = 0; i < 12; i++) {
+        const a = Math.random() * Math.PI * 2; const r = Math.sqrt(Math.random()) * wander.radius
+        const v = home.offset(Math.round(Math.cos(a) * r), 0, Math.round(Math.sin(a) * r))
+        const y = [0, 1, -1, 2, -2, 3, -3].map(d => v.y + d).find(h => {
+          const [below, foot, head] = [-1, 0, 1].map(d => bot.blockAt(new Vec3(v.x, h + d, v.z)))
+          return below?.boundingBox === 'block' && AIR.has(foot?.name) && AIR.has(head?.name) && !/farmland|magma|cactus|campfire|_leaves|fence|wall/.test(below.name)
+        })
+        if (y === undefined) continue
+        await body.goNear(new Vec3(v.x, y, v.z), 1, { signal, timeout: 25000 })
+        await bot.look(Math.random() * Math.PI * 2, 0)
+        break
+      }
+    } catch (e) { /* 行けない所に当たっただけ。次の機会にまた選ぶ */ } finally {
+      if (stroll === mine) stroll = null
+      nextStroll = Date.now() + 8000 + Math.random() * 25000
+    }
+  }
+  if (body.on) { // 一覧を作るだけのときは動かさない
+    setInterval(() => {
+      if (!wander || !body.online || current || stroll || body.following || Date.now() < nextStroll) return
+      if (body.bot.isSleeping || !body.bot.time.isDay || body.bot.isRaining || body.bot.health < 12 || body.bot.food < 8) return // 夜・雨・弱っているときはじっとする
+      strolling = strollOnce()
+    }, 2000).unref()
   }
 
   // ---- 観測の部品 ----
@@ -186,6 +223,7 @@ function make (body) {
       }
       if (bot.isSleeping) out.sleeping = true
       if (body.following) out.following = body.following
+      if (wander) out.wander = stroll ? '散歩中' : '散歩の合間'
       if (current) out.job = { id: current.id, label: current.label, progress: current.progress }
       const ev = body.events.filter(x => x.at > eventRead)
       eventRead = Date.now()
@@ -281,11 +319,25 @@ function make (body) {
   tool('follow', 'プレイヤーについて行き続ける。他の作業をしても、終わると戻る。やめるのは stop。', { player: str('プレイヤー名') }, ['player'], async a => {
     body.need()
     if (current) throw new Error(`作業中（${current.label}）`)
+    stroll?.abort(new Cancelled('ついて行く'))
+    await strolling
     startFollow(a.player)
     return { ok: true, following: a.player }
   }, false)
 
-  tool('stop', '今の作業と追従を止める。', {}, [], async () => {
+  tool('wander', '頼まれごとがない間、近くを気ままに歩く。作業や追従を頼むと自動でやめ、終わって40秒ほどで再開する。夜・雨・弱っているときは動かない。',
+    { on: { type: 'boolean' }, center: POS, radius: num('中心からの半径（既定16、最大40）') }, ['on'], async a => {
+      body.need()
+      stroll?.abort(new Cancelled('散歩の設定が変わった'))
+      wander = a.on ? { center: a.center, radius: Math.min(a.radius || 16, 40) } : null
+      if (a.center) pos(a.center)
+      nextStroll = Date.now()
+      return { wander: a.on }
+    }, false)
+
+  tool('stop', '今の作業・追従・散歩を止める。', {}, [], async () => {
+    wander = null
+    stroll?.abort(new Cancelled('stop で止めた'))
     const was = current?.label || (body.following && `${body.following} の追従`)
     body.cancel?.('stop で止めた')
     if (body.online) stopFollow()
