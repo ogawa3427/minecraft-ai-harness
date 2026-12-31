@@ -54,7 +54,18 @@ class Body extends EventEmitter {
       this.log(`切断: ${reason}`)
       try { bot.end() } catch {}
       if (this.stopping) return
-      const wait = Math.min(60000, 5000 * 2 ** this.retry++)
+      let wait = Math.min(60000, 5000 * 2 ** this.retry++)
+      if (/duplicate_login|another location/.test(reason)) {
+        // 同じ名前の別の体に追い出された。すぐ戻ると追い出し合いになるので間を置き、続くなら譲る
+        const now = Date.now()
+        this.dupes = [...(this.dupes || []).filter(t => now - t < 1800000), now]
+        if (this.dupes.length >= 3) {
+          this.fatal = `${this.profile.username} という名前の別の体が動いているので、譲って止まった。片方を止めてから quit して入り直すこと`
+          this.log(this.fatal)
+          return
+        }
+        wait = 90000
+      }
       this.nextTry = Date.now() + wait
       this.timer = setTimeout(() => this.start(), wait)
     }
