@@ -583,11 +583,18 @@ function make (body) {
     await body.goNear(t.position.floored(), 2, { signal })
     const before = body.counts()[name] || 0
     if (!before) throw new Error(`${show(name)} を持っていない`)
-    await bot.lookAt(t.position.offset(0, 1, 0), true)
+    // 足元へ投げる。胸の高さだと、拾えるようになる前（2秒）に相手を通り越して落ちる
+    await bot.lookAt(t.position.offset(0, 0.1, 0), true)
     await sleep(200) // 向きがサーバーに届く前に投げると、前の向きへ飛ぶ
-    await bot.toss(bot.registry.itemsByName[name].id, null, Math.min(a.count || before, before))
-    await sleep(300)
-    return { gave: before - (body.counts()[name] || 0) }
+    let received = false
+    const onCollect = who => { if (who.id === t.id) received = true }
+    bot.on('playerCollect', onCollect)
+    try {
+      await bot.toss(bot.registry.itemsByName[name].id, null, Math.min(a.count || before, before))
+      for (let i = 0; i < 20 && !received; i++) await sleep(200)
+    } finally { bot.off('playerCollect', onCollect) }
+    const gave = before - (body.counts()[name] || 0)
+    return received ? { gave, received } : { gave, received, note: '相手が拾うのを確認できていない。足元に落ちているかもしれない' }
   })
 
   action('attack', '生き物を倒す。プレイヤーは攻撃しない。', { id: num('observe に出る id'), kind: str('種類の名前。近い方から1体'), item: str('使う武器。省くと剣か斧') }, [], () => '戦う', async (a, { signal }) => {
