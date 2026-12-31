@@ -424,7 +424,7 @@ function make (body) {
   })
 
   action('use', 'ブロックを右クリックする。レバー・扉・ボタン、道具を使う（クワで耕す、種をまく、鍋に入れる など）。画面のある箱や機械は container を使う。',
-    { pos: POS, item: str('手に持つ物。省略で素手'), sneak: { type: 'boolean' }, times: num('回数（既定1）') }, ['pos'],
+    { pos: POS, item: str('手に持つ物。省略で素手'), sneak: { type: 'boolean' }, times: num('回数（既定1）'), aim: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'ブロックの中の狙う位置 [x,y,z]（各0〜1）。パイプの腕など、狙う所で働きが変わる物だけに使う' } }, ['pos'],
     a => `使う ${a.pos}`, async (a, { signal }) => {
       const v = pos(a.pos); const name = a.item ? item(a.item) : null
       const b = body.at(v); const above = body.bot.blockAt(v.offset(0, 1, 0))
@@ -435,7 +435,7 @@ function make (body) {
       const msgs = []; const onMsg = (m, where) => { msgs.push(String(m)); void where }
       body.bot.on('messagestr', onMsg)
       try {
-        for (let i = 0; i < Math.min(a.times || 1, 64); i++) { signal.throwIfAborted(); await body.use(v, { item: name, sneak: a.sneak, signal }) }
+        for (let i = 0; i < Math.min(a.times || 1, 64); i++) { signal.throwIfAborted(); await body.use(v, { item: name, sneak: a.sneak, local: a.aim, signal }) }
       } finally { body.bot.off('windowOpen', onOpen); body.bot.off('messagestr', onMsg) }
       const s1 = [body.bot.blockAt(v)?.stateId, body.bot.blockAt(v.offset(0, 1, 0))?.stateId]
       const after = body.at(v)

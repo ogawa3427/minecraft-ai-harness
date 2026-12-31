@@ -496,12 +496,16 @@ class Body extends EventEmitter {
   }
 
   /** 右クリック。sneak で道具・設置を優先 */
-  async use (pos, { item, sneak = false, signal } = {}) {
+  async use (pos, { item, sneak = false, local, signal } = {}) {
     const bot = this.need()
     await this.approach(pos, { signal })
     if (item) await this.hold(item)
     else if (item === null) await this.emptyHand()
     const a = this.aim(pos)
+    if (local) { // パイプの腕など、同じブロックでも狙う場所で働きが変わる物。向きが届いてから押す
+      a.local = new Vec3(...local); a.point = pos.plus(a.local)
+      await bot.lookAt(a.point, true); await sleep(200)
+    }
     if (sneak) { bot.setControlState('sneak', true); await sleep(80) }
     try {
       if (/^(bucket|glass_bottle)$|teapot$/.test(item || '') && /^(water|lava)$/.test(bot.blockAt(pos).name)) { // 液体は「ブロックを押す」では汲めない。見て、手の物を使う
