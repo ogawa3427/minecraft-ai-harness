@@ -201,7 +201,7 @@ function make (body) {
 
   // ---- 観測 ----
   tool('observe', '今の状況をまとめて読む。最初に呼ぶ。位置・体力・持ち物・周りの物と生き物・新しいチャット・出来事・この世界の決まりが入る。',
-    { radius: num('周りのブロックを見る半径（既定8、最大16）'), brief: { type: 'boolean', description: 'true なら周りのブロックと決まりを省く' } }, [], async a => {
+    { radius: num('周りのブロックを見る半径（既定8、最大16）'), brief: { type: 'boolean', description: 'true なら周りのブロックと決まりを省く' }, sight: num('生き物を探す距離（既定20）。遠くの動物を探すときに広げる') }, [], async a => {
       const base = { profile: p.name, online: body.online }
       if (!body.online) return { ...base, reason: body.fatal || '接続できていない', retry_in: Math.max(0, Math.ceil((body.nextTry - Date.now()) / 1000)) || undefined }
       const bot = body.bot
@@ -217,8 +217,8 @@ function make (body) {
         items: Object.fromEntries(Object.entries(body.counts()).map(([n, c]) => [show(n), c])),
         free_slots: bot.inventory.emptySlotCount(),
         players: Object.values(bot.players).filter(q => q.username !== bot.username).map(q => q.entity ? `${q.username} ${fmt(q.entity.position)}` : `${q.username} (遠い)`),
-        creatures: [...Object.values(bot.entities).filter(x => x !== e && x.type !== 'player' && x.position.distanceTo(e.position) < 20 && !/^(item|experience_orb|item_display|armor_stand|item_frame)$/.test(x.name || ''))
-          .reduce((m, x) => { const d = x.position.distanceTo(e.position); const o = m.get(x.name) || { n: 0, d: 99 }; o.n++; if (d < o.d) { o.d = d; o.p = fmt(x.position); o.id = x.id } return m.set(x.name, o) }, new Map())]
+        creatures: [...Object.values(bot.entities).filter(x => x !== e && x.type !== 'player' && x.position.distanceTo(e.position) < (a.sight || 20) && !/^(item|experience_orb|item_display|armor_stand|item_frame)$/.test(x.name || ''))
+          .reduce((m, x) => { const d = x.position.distanceTo(e.position); const o = m.get(x.name) || { n: 0, d: Infinity }; o.n++; if (d < o.d) { o.d = d; o.p = fmt(x.position); o.id = x.id } return m.set(x.name, o) }, new Map())]
           .map(([n, o]) => `${n}×${o.n} 近い方 ${o.p} (id ${o.id}, ${o.d.toFixed(0)}マス)`)
       }
       if (bot.isSleeping) out.sleeping = true
@@ -624,6 +624,27 @@ function make (body) {
     // 遠くへ行っただけでも見えなくなるので、死んだのを見たときだけ倒したと言う
     if (!dead) throw new Error(`${t.name} を見失った（倒していない）`)
     return { defeated: t.name, health: bot.health }
+  })
+
+  action('use_on', '生き物に物を使う（牛にバケツで乳しぼり、餌をやる、羊の毛を刈るなど）。プレイヤーには使わない。', { id: num('observe に出る id'), kind: str('種類の名前。近い方から1体'), item: str('使う物。省くと素手') }, [], () => '生き物に使う', async (a, { signal }) => {
+    const bot = body.bot
+    const t = a.id !== undefined ? bot.entities[a.id] : bot.nearestEntity(e => e.name === a.kind && e.type !== 'player')
+    if (!t) throw new Error('相手が見えない')
+    if (t.type === 'player' || t.username) throw new Error('プレイヤーには使わない')
+    if (a.item) await body.hold(item(a.item))
+    else await bot.unequip('hand')
+    const before = body.counts()
+    const end = Date.now() + 40000
+    while (t.position.distanceTo(bot.entity.position) > 3) {
+      signal.throwIfAborted()
+      if (!bot.entities[t.id]) throw new Error('相手を見失った')
+      if (Date.now() > end) throw new Error('40秒で追いつけなかった')
+      try { await body.goNear(t.position.floored(), 2, { signal, timeout: 15000 }) } catch { signal.throwIfAborted(); await sleep(200) }
+    }
+    await bot.lookAt(t.position.offset(0, (t.height || 1) * 0.6, 0), true)
+    await bot.activateEntity(t)
+    await sleep(500)
+    return { target: t.name, items: diff(before) }
   })
 
   tool('chat', 'ゲーム内チャットで話す。', { text: str('話す文。1行') }, ['text'], async a => {
