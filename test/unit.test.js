@@ -62,3 +62,13 @@ test('作る物そのものを材料に選ばない（赤い看板を赤く染�
   }
   assert.deepEqual(Body.prototype.planCraft.call(me, 'red').cells, [[0, 2], [1, 3]])
 })
+
+test('水の中で止まっているときは浮き、歩いているときは手を出さない', () => {
+  const set = []; let moving = false
+  const me = { bot: { entity: { isInWater: true }, pathfinder: { isMoving: () => moving }, setControlState: (k, v) => set.push([k, v]) } }
+  const tick = () => Body.prototype.float.call(me)
+  tick(); assert.deepEqual(set, [['jump', true]])
+  me.bot.entity.isInWater = false; tick(); assert.deepEqual(set[1], ['jump', false])
+  tick(); assert.equal(set.length, 2)
+  me.bot.entity.isInWater = true; moving = true; tick(); assert.equal(set.length, 2)
+})

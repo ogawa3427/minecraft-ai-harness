@@ -120,6 +120,7 @@ class Body extends EventEmitter {
       if (this.lastHealth !== undefined && bot.health < this.lastHealth - 0.5) this.note(`ダメージ: 体力 ${this.lastHealth.toFixed(0)}→${bot.health.toFixed(0)}`)
       this.lastHealth = bot.health
     })
+    bot.on('physicsTick', () => this.float())
     bot.on('death', () => { this.note(`死亡: ${fmt(bot.entity.position)} 付近`); this.following = null; this.cancel?.('死亡した') })
   }
 
@@ -161,6 +162,15 @@ class Body extends EventEmitter {
       return b
     }
     return m
+  }
+
+  /** 水の中で歩いていないときは、沈んで溺れないように浮き続ける */
+  float () {
+    const bot = this.bot
+    const up = !!bot.entity?.isInWater && !bot.pathfinder.isMoving()
+    if (up) bot.setControlState('jump', true)
+    else if (this.floating && !bot.pathfinder.isMoving()) bot.setControlState('jump', false)
+    this.floating = up
   }
 
   /** 経路探索は扉のマスを「扉の上に立つ」と直してしまうので、敷居の真ん中へ戻す */
