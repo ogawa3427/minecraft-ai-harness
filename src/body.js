@@ -562,8 +562,9 @@ class Body extends EventEmitter {
       const left = { ...have }; const cells = []; const missing = {}
       r.g.forEach((opts, i) => {
         if (!opts.length) return
-        const pick = opts.filter(o => left[o] > 0).sort((a, b) => left[b] - left[a])[0]
-        if (pick === undefined) { const n = this.pack.itemName(opts[0]); missing[n] = (missing[n] || 0) + 1 } else { left[pick]--; cells.push([i, pick]) }
+        // 作る物そのものは材料にしない（染め直しなどで、材料だけ減って増えない）
+        const pick = opts.filter(o => o !== id && left[o] > 0).sort((a, b) => left[b] - left[a])[0]
+        if (pick === undefined) { const n = this.pack.itemName(opts.find(o => o !== id) ?? opts[0]); missing[n] = (missing[n] || 0) + 1 } else { left[pick]--; cells.push([i, pick]) }
       })
       const lack = Object.values(missing).reduce((a, b) => a + b, 0)
       if (!best || lack < best.lack) best = { recipe: r, cells, missing, lack }

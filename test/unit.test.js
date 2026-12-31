@@ -9,6 +9,7 @@ const zlib = require('zlib')
 const forge = require('../src/forge')
 const { PackData } = require('../src/packdata')
 const { load } = require('../src/profile')
+const { Body } = require('../src/body')
 const registry = () => require('prismarine-registry')('1.20.1')
 
 test('VarIntの往復', () => {
@@ -51,4 +52,13 @@ test('設定ファイルの間違いを起動前に断る', () => {
   const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mch-')), 'x.json')
   fs.writeFileSync(f, JSON.stringify({ username: 'だめ', server: { host: 'x' } })); assert.throws(() => load(f), /username/)
   fs.writeFileSync(f, JSON.stringify({ username: 'ok', server: { host: 'x' }, edit: 'どこでも' })); assert.throws(() => load(f), /edit/)
+})
+
+test('作る物そのものを材料に選ばない（赤い看板を赤く染め直さない）', () => {
+  const recipe = { t: 'minecraft:crafting', r: 1, c: 1, g: [[1, 2], [3]] }
+  const me = {
+    bot: { registry: { itemsByName: { red: { id: 1 } } }, inventory: { items: () => [{ type: 1, count: 16 }, { type: 2, count: 8 }, { type: 3, count: 8 }] } },
+    pack: { byResult: new Map([[1, [recipe]]]), itemName: id => String(id) }
+  }
+  assert.deepEqual(Body.prototype.planCraft.call(me, 'red').cells, [[0, 2], [1, 3]])
 })
