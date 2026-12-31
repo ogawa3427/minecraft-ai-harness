@@ -24,7 +24,7 @@ const { Client } = require('./client')
       if (heard.some(l => re.test(l))) { console.log(heard.slice(-20).join('\n')); return }
       const o = await c.call('observe', { brief: true })
       heard.push(...(o.chat || []))
-      const bad = o.online ? (o.events || []).filter(e => /死亡|切断/.test(e)) : /譲って/.test(o.reason) ? [o.reason] : []
+      const bad = o.online ? (o.events || []).filter(e => /死亡/.test(e)) : /譲って/.test(o.reason) ? [o.reason] : []
       if (bad.length || heard.some(l => re.test(l))) { console.log([...bad, ...heard.slice(-20)].join('\n')); return }
     }
   }
