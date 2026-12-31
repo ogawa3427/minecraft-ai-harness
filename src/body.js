@@ -241,8 +241,8 @@ class Body extends EventEmitter {
       if (!settled) { bot.pathfinder.setGoal(null); await Promise.race([run, sleep(1000)]) }
       bot.clearControlStates()
       signal?.throwIfAborted()
-      const f = bot.entity.position.floored()
-      if (this.opened) await this.closeDoorBehind()
+      const f = this.feet()
+      if (this.opened) await this.closeDoorBehind(true)
       if (goal.isEnd(f)) return
       if (failure && /No path/i.test(failure)) break
       // 引っかかりをほどいてからやり直す
@@ -250,6 +250,19 @@ class Body extends EventEmitter {
       await sleep(350); bot.clearControlStates()
     }
     throw new Error(`たどり着けない（${/No path/i.test(failure || '') ? '通れる道がない' : failure || '時間切れ'}）。今 ${fmt(bot.entity.position)}`)
+  }
+
+  /** 足元のマス。土の道や畑は少し低いので、そのまま切り捨てると1段下になる */
+  feet () { return this.bot.entity.position.offset(0, 0.15, 0).floored() }
+
+  /** 扉のすぐ隣の感圧板。side を渡すと、扉から見てその側にある物だけ */
+  plate (door, side = null) {
+    const foot = door.getProperties().half === 'upper' ? door.position.offset(0, -1, 0) : door.position
+    for (const face of [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]) {
+      const b = this.bot.blockAt(foot.plus(face))
+      if (b && /_pressure_plate$/.test(b.name) && (!side || side.minus(foot.offset(0.5, 0, 0.5)).dot(face) > 0)) return b
+    }
+    return null
   }
 
   async openDoorAhead () {
@@ -261,20 +274,30 @@ class Body extends EventEmitter {
       const b = bot.blockAt(p.plus(dir.scaled(d)).offset(0, 0.3, 0))
       if (!b || !this.isDoor(b.name) || b.getProperties().open === true) continue
       if (this.doorAt === fmt(b.position) && Date.now() - this.doorTime < 900) return
+      // 手前に感圧板があれば、踏んで開くのを待つ。同時に手で押すと閉めてしまう。それでも開かなければ押す
+      if (this.plate(b, p)) {
+        if (this.plateAt !== fmt(b.position) || Date.now() - this.plateTime > 5000) { this.plateAt = fmt(b.position); this.plateTime = Date.now() }
+        if (Date.now() - this.plateTime < 1500) return
+      }
       this.doorAt = fmt(b.position); this.doorTime = Date.now()
       await bot.activateBlock(b)
-      this.opened = b.position
+      this.opened = b.position; this.openedFrom = p.clone()
       await sleep(150)
       return
     }
   }
 
   /** 自分で開けた扉は、通り終えたら閉める（元から開いていた扉には触らない） */
-  async closeDoorBehind () {
+  async closeDoorBehind (arrived = false) {
     const pos = this.opened
     const d = pos.offset(0.5, 0, 0.5).distanceTo(this.bot.entity.position)
     if (d < 1.3) return
+    // まだ手前にいるうちに閉めると、開け閉めを繰り返して通れない
+    const mid = pos.offset(0.5, 0, 0.5)
+    if (!arrived && d < 3 && this.bot.entity.position.minus(mid).dot(this.openedFrom.minus(mid)) > 0) return
     const block = this.bot.blockAt(pos)
+    const plate = block && this.isDoor(block.name) && this.plate(block)
+    if (plate && d < REACH && String(plate.getProperties().powered) === 'true') return // 感圧板が戻るときに閉まる
     const a = d < REACH && this.aim(pos)
     if (block && this.isDoor(block.name) && block.getProperties().open === true && a) {
       if (Object.values(this.bot.players).some(q => q.entity && q.username !== this.bot.username && q.entity.position.distanceTo(pos) < 2)) return // 人が通っている
