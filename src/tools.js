@@ -570,20 +570,25 @@ function make (body) {
     return { gave: before - (body.counts()[name] || 0) }
   })
 
-  action('attack', '生き物を倒す。プレイヤーは攻撃しない。', { id: num('observe に出る id'), kind: str('種類の名前。近い方から1体') }, [], () => '戦う', async (a, { signal }) => {
+  action('attack', '生き物を倒す。プレイヤーは攻撃しない。', { id: num('observe に出る id'), kind: str('種類の名前。近い方から1体'), item: str('使う武器。省くと剣か斧') }, [], () => '戦う', async (a, { signal }) => {
     const bot = body.bot
     const t = a.id !== undefined ? bot.entities[a.id] : bot.nearestEntity(e => e.name === a.kind && e.type !== 'player')
     if (!t) throw new Error('相手が見えない')
     if (t.type === 'player' || t.username) throw new Error('プレイヤーは攻撃しない')
     const weapon = bot.inventory.items().filter(i => /_(sword|axe)$/.test(i.name)).sort((x, y) => /sword/.test(y.name) - /sword/.test(x.name))[0]
-    if (weapon) await bot.equip(weapon, 'hand')
+    if (a.item) await body.hold(a.item)
+    else if (weapon) await bot.equip(weapon, 'hand')
     const end = Date.now() + 40000
     while (bot.entities[t.id] && t.isValid !== false) {
       signal.throwIfAborted()
       if (Date.now() > end) throw new Error('40秒で倒せなかった')
       if (bot.health < 7) throw new Error(`体力が ${bot.health.toFixed(0)} なのでやめた`)
-      if (t.position.distanceTo(bot.entity.position) > 3) await body.goNear(t.position.floored(), 2, { signal, timeout: 8000 })
-      if (!bot.entities[t.id]) break
+      if (t.position.distanceTo(bot.entity.position) > 3) {
+        // 相手は動くので、一度たどり着けなくても時間内なら追い直す
+        try { await body.goNear(t.position.floored(), 2, { signal, timeout: 8000 }) } catch { signal.throwIfAborted(); await sleep(200) }
+        if (!bot.entities[t.id]) break
+        if (t.position.distanceTo(bot.entity.position) > 3.5) continue
+      }
       await bot.lookAt(t.position.offset(0, (t.height || 1) * 0.6, 0), true)
       bot.attack(t)
       await sleep(650)
