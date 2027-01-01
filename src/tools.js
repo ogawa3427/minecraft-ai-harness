@@ -427,6 +427,8 @@ function make (body) {
     { pos: POS, item: str('手に持つ物。省略で素手'), sneak: { type: 'boolean' }, times: num('回数（既定1）'), aim: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'ブロックの中の狙う位置 [x,y,z]（各0〜1）。パイプの腕など、狙う所で働きが変わる物だけに使う' } }, ['pos'],
     a => `使う ${a.pos}`, async (a, { signal }) => {
       const v = pos(a.pos); const name = a.item ? item(a.item) : null
+      // 数でない向きを送ると、サーバーに「動きがおかしい」と切断される
+      if (a.aim && !(Array.isArray(a.aim) && a.aim.length === 3 && a.aim.every(Number.isFinite))) throw new Error('aim は [x,y,z]（各0〜1の数）で指定する')
       const b = body.at(v); const above = body.bot.blockAt(v.offset(0, 1, 0))
       const s0 = [b.stateId, above?.stateId]; const inv = body.counts(); const c0 = body.chatSeq
       let opened = false
