@@ -663,6 +663,88 @@ function make (body) {
     return { target: t.name, items: diff(before) }
   })
 
+  action('lead', '好物を手に持って、動物1匹を連れて歩く（兎にニンジン、羊や牛に小麦など）。離れたら止まって待ち、来なければ迎えに戻る。', {
+    id: num('observe に出る id'), kind: str('種類の名前。近い方から1体'), item: str('手に持つ好物'), to: POS, path: { type: 'array', items: POS, description: '途中の場所も順に通るとき。to の代わりに使う' }
+  }, ['item'], () => '動物を連れて歩く', async (a, { signal }) => {
+    const bot = body.bot
+    const points = (a.path || (a.to ? [a.to] : [])).map(v => pos(v))
+    if (!points.length) throw new Error('to か path で行き先を決める')
+    const first = a.id !== undefined ? bot.entities[a.id] : bot.nearestEntity(e => e.name === a.kind && e.type !== 'player')
+    if (!first) throw new Error('相手が見えない')
+    if (first.type === 'player' || first.username) throw new Error('プレイヤーは連れて歩けない')
+    const id = first.id
+    const it = item(a.item)
+    const gap = () => {
+      const e = bot.entities[id]
+      if (!e) throw new Error(`動物を見失った。今 ${fmt(bot.entity.position.floored())}`)
+      return e.position.distanceTo(bot.entity.position)
+    }
+    // 近いほど動物は自分の通った所をなぞる。離れて呼ぶと、段差のある近道へ向かって引っかかる（兎は1段の登りが苦手）
+    const FAR = 3.6; const NEAR = 2.9
+    let back = 0; let fails = 0; let same = 0; let last = null; let i = 0
+    const at = e => fmt(e.position.floored())
+    const stuck = why => new Error(`${why}。${i}/${points.length} か所目まで通過。自分 ${at(bot.entity)}、動物 ${bot.entities[id] ? at(bot.entities[id]) : '不明'}`)
+    while (i < points.length) {
+      signal.throwIfAborted()
+      const to = points[i]
+      if (bot.entity.position.distanceTo(to.offset(0.5, 0, 0.5)) <= 1.2) { i++; continue }
+      if (bot.heldItem?.name !== it) await body.hold(it)
+      for (let k = 0; k < 16 && gap() > NEAR; k++) { signal.throwIfAborted(); await sleep(200) }
+      if (gap() > FAR) {
+        // 迎えに戻り、動物に一番近い途中の場所からやり直す
+        const e = bot.entities[id]
+        same = last && last.distanceTo(e.position) < 1 ? same + 1 : 0
+        last = e.position.clone()
+        if (same >= 4) throw stuck('動物が同じ場所から動かない')
+        if (++back > 40) throw stuck('動物が何度もついて来なくなった')
+        try { await body.goNear(e.position.floored(), 1, { signal, timeout: 15000 }) } catch { signal.throwIfAborted() }
+        i = points.reduce((m, q, k) => q.distanceTo(e.position) < points[m].distanceTo(e.position) ? k : m, 0)
+        if (i < points.length - 1) i++
+        await sleep(500)
+      }
+      const hop = new AbortController()
+      const watch = setInterval(() => { const e = bot.entities[id]; if (!e || signal.aborted || e.position.distanceTo(bot.entity.position) > FAR) hop.abort(new Cancelled('動物を待つ')) }, 50)
+      try { await body.goNear(points[i], 0, { signal: hop.signal, timeout: 15000 }); fails = 0 } catch (e) {
+        signal.throwIfAborted()
+        if (!hop.signal.aborted && ++fails > 3) throw stuck(`道を進めない: ${e.message}`)
+      } finally { clearInterval(watch) }
+    }
+    for (let k = 0; k < 20 && gap() > NEAR; k++) { signal.throwIfAborted(); await sleep(250) }
+    return { animal: first.name, id, gap: +gap().toFixed(1), went_back: back }
+  })
+
+  action('carry', '動物を両手で抱えて運ぶ（MOD「Carry On」が要る。子どもは持てない）。id か kind で抱え、at でその地面に下ろす。抱えている間は他の物を持てない。', {
+    id: num('observe に出る id'), kind: str('種類の名前。近い方から1体'), at: POS
+  }, [], () => '動物を抱える・下ろす', async (a, { signal }) => {
+    const bot = body.bot
+    const key = on => bot._client.write('custom_payload', { channel: 'carryon:carryonpackets', data: Buffer.from([0, on ? 1 : 0]) })
+    if (a.at) {
+      const v = pos(a.at)
+      await body.approach(v, { signal })
+      const near = () => new Set(Object.values(bot.entities).filter(e => e.type !== 'player' && e.position.distanceTo(v.offset(0.5, 1, 0.5)) < 3).map(e => e.id))
+      const old = near()
+      key(true); await sleep(200)
+      await bot.activateBlock(bot.blockAt(v), new Vec3(0, 1, 0))
+      await sleep(600); key(false)
+      const e = Object.values(bot.entities).find(e => near().has(e.id) && !old.has(e.id))
+      if (!e) throw new Error('下ろせたか確認できない。下ろす所の上が空いているか見る')
+      return { put_down: e.name, id: e.id }
+    }
+    const t = a.id !== undefined ? bot.entities[a.id] : bot.nearestEntity(e => e.name === a.kind && e.type !== 'player')
+    if (!t) throw new Error('相手が見えない')
+    if (t.type === 'player' || t.username) throw new Error('プレイヤーは抱えない')
+    if (bot.inventory.slots[45]) throw new Error('反対の手を空にする')
+    await body.goNear(t.position.floored(), 1, { signal })
+    await body.emptyHand()
+    if (t.position.distanceTo(bot.entity.position) > 2.4) throw new Error('2.4マスより遠い。もう一度')
+    key(true); await sleep(200)
+    await bot.lookAt(t.position.offset(0, (t.height || 1) * 0.6, 0), true)
+    await bot.activateEntity(t)
+    await sleep(800); key(false)
+    if (bot.entities[t.id]) throw new Error('抱えられなかった（子ども、大きすぎる、または Carry On が無い）')
+    return { carrying: t.name }
+  })
+
   tool('chat', 'ゲーム内チャットで話す。', { text: str('話す文。1行') }, ['text'], async a => {
     const bot = body.need()
     const text = String(a.text).replace(/\s*\n\s*/g, ' ').trim()
