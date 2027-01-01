@@ -72,3 +72,19 @@ test('水の中で止まっているときは浮き、歩いているときは�
   tick(); assert.equal(set.length, 2)
   me.bot.entity.isInWater = true; moving = true; tick(); assert.equal(set.length, 2)
 })
+
+test('昆布の生えた海も、水面を泳いで渡る道が見つかる', () => {
+  const { goals } = require('mineflayer-pathfinder')
+  const AStar = require('mineflayer-pathfinder/lib/astar')
+  const Move = require('mineflayer-pathfinder/lib/move')
+  const reg = registry(); const Block = require('prismarine-block')(reg)
+  const name = (x, y) => y < 40 ? 'stone' : y > 62 ? 'air' : x >= 3 && x <= 6 ? 'kelp_plant' : 'water'
+  const me = Object.create(Body.prototype)
+  me.bot = {
+    registry: reg, game: { minY: -64, height: 384 }, entities: {}, inventory: { items: () => [] },
+    blockAt (p) { p = p.floored(); const b = Block.fromStateId(reg.blocksByName[name(p.x, p.y)].defaultState, 0); b.position = p; return b }
+  }
+  const r = new AStar(new Move(0, 62, 0, 0, 0), me.movements(), new goals.GoalNearXZ(12, 0, 1), 5000, 5000, -1).compute()
+  assert.equal(r.status, 'success')
+  assert.ok(r.path.every(p => p.y >= 62))
+})

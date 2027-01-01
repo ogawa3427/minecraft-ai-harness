@@ -149,6 +149,11 @@ class Body extends EventEmitter {
     m.allowParkour = false
     m.canOpenDoors = false // 扉は walk() が自分で開ける
     m.maxDropDown = 3
+    // 昆布や海草の中も水。水と数えないと「段差を降りる」とみなして海底まで潜り、溺れる
+    for (const name of ['kelp', 'kelp_plant', 'seagrass', 'tall_seagrass', 'bubble_column']) {
+      const block = this.bot.registry.blocksByName[name]
+      if (block) m.liquids.add(block.id)
+    }
     // 畑は踏み荒らすので、ほかに道があれば避ける
     // 読み込まれていない場所のブロックには position がない
     m.exclusionAreasStep.push(b => !b.position ? 0 : b.name === 'farmland' || this.bot.blockAt(b.position.offset(0, -1, 0), false)?.name === 'farmland' ? 25 : 0)
