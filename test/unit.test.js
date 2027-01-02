@@ -213,3 +213,61 @@ test('lead: どうしても登れない動物を置いて「完了」と言わ�
     assert.equal(q.state, '失敗'); assert.match(q.error, /動かない/)
   } finally { end() }
 }))
+
+// ---- プロキシ ----
+const net = require('net')
+const { makeConnect, proxyTarget } = require('../src/proxy')
+/** answer(socket, 頼みの文) で返事をする偽のプロキシへつなぎ、起きたことを返す */
+async function viaProxy (answer, { timeout = 2000, auth = '', after } = {}) {
+  const sockets = []; const asked = []
+  const srv = net.createServer(s => { sockets.push(s); s.on('error', () => {}); s.once('data', d => { asked.push(String(d)); answer(s, String(d)) }) })
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
+  const client = new (require('events'))(); const errors = []; let socket = null
+  client.setSocket = s => { socket = s; s.on('error', e => client.emit('error', e)) }
+  const connect = makeConnect({ host: 'mc.example', port: 25565, proxy: `http://${auth}127.0.0.1:${srv.address().port}` }, { timeout })
+  const result = await new Promise(resolve => {
+    client.on('error', e => { errors.push(e.message); resolve('error') }); client.on('connect', () => resolve('connect'))
+    connect(client); after?.(connect, resolve)
+  })
+  return { result, errors, asked, socket, sockets, connect, close: () => { sockets.forEach(s => s.destroy()); socket?.destroy(); srv.close() } }
+}
+test('プロキシ: 指定がなければ直接つなぐ。設定ファイルが環境変数より優先', () => {
+  assert.equal(makeConnect({ host: 'x' }, { env: {} }), undefined)
+  assert.equal(proxyTarget({ host: 'x' }, { MCH_PROXY: 'http://a:3' }).port, 3)
+  assert.equal(proxyTarget({ host: 'x', proxy: 'http://b:4' }, { MCH_PROXY: 'http://a:3' }).host, 'b')
+  assert.equal(proxyTarget({ host: 'x', proxy: false }, { MCH_PROXY: 'http://a:3' }), null)
+})
+test('プロキシ: 間違ったURLは断り、合言葉を文に出さない', () => {
+  for (const proxy of ['https://me:himitsu@a:1', 'socks5://me:himitsu@a:1', 'http://me:himitsu@a:bad', 'http://me:himitsu%zz@a:1']) assert.throws(() => proxyTarget({ proxy }), e => !/himitsu/.test(e.message + e.stack) && /http:/.test(e.message))
+  const logs = []; const b = new Body({ username: 'x', server: { host: 'x', proxy: 'https://me:himitsu@a:1' } }, m => logs.push(m))
+  b.start() // 例外で落ちず、やり直しもしない
+  assert.match(b.fatal, /server\.proxy/); assert.ok(!/himitsu/.test(logs.join() + b.fatal)); assert.equal(b.timer, undefined)
+  assert.throws(() => b.need(), /server\.proxy/)
+})
+test('プロキシ: つながったら、ヘッダー直後のデータも渡す。分かれて届いてもよい', async () => {
+  const r = await viaProxy(s => { s.write('HTTP/1.1 200 OK\r\nX: 1\r'); setTimeout(() => s.write('\n\r\nabc'), 30) }, { auth: 'me:himitsu@' })
+  try {
+    assert.equal(r.result, 'connect'); assert.match(r.asked[0], /^CONNECT mc\.example:25565 HTTP\/1\.1\r\n/)
+    assert.ok(r.asked[0].includes(`Basic ${Buffer.from('me:himitsu').toString('base64')}`))
+    let got = ''; r.socket.pipe(new (require('stream').PassThrough)()).on('data', d => { got += d }); r.sockets[0].write('def')
+    await new Promise(resolve => setTimeout(resolve, 60)); assert.equal(got, 'abcdef')
+    r.socket.emit('error', new Error('あと')); assert.deepEqual(r.errors, ['あと']) // 二重に出さない
+  } finally { r.close() }
+})
+test('プロキシ: 断られた・切れた・遅い・長すぎるときは、理由を1回だけ言う', async () => {
+  const drip = s => { const t = setInterval(() => s.write('a'), 20); s.on('close', () => clearInterval(t)) }
+  for (const [answer, why, opt] of [
+    [s => s.write('HTTP/1.1 403 Forbidden\r\n\r\n'), /断られた.*403/],
+    [s => s.end(), /切断/],
+    [drip, /秒以内/, { timeout: 200 }],
+    [s => s.write('a'.repeat(20000)), /長すぎる/]
+  ]) {
+    const r = await viaProxy(answer, opt)
+    try { await new Promise(resolve => setTimeout(resolve, 50)); assert.equal(r.errors.length, 1); assert.match(r.errors[0], why); assert.equal(r.socket, null) } finally { r.close() }
+  }
+})
+test('プロキシ: 返事を待つ間にやめたら閉じ、あとからつながらない', async () => {
+  let closed = false
+  const r = await viaProxy(s => { s.on('close', () => { closed = true }); setTimeout(() => { if (!s.destroyed) s.write('HTTP/1.1 200 OK\r\n\r\n') }, 100) }, { after: (c, resolve) => setTimeout(() => { c.abort(); resolve('やめた') }, 50) })
+  try { await new Promise(resolve => setTimeout(resolve, 150)); assert.equal(r.result, 'やめた'); assert.equal(r.socket, null); assert.ok(closed); assert.deepEqual(r.errors, []) } finally { r.close() }
+})

@@ -7,6 +7,7 @@ const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
 const { PackData, short, TOOL_ORDER } = require('./packdata')
 const forge = require('./forge')
+const { makeConnect } = require('./proxy')
 const { MeTerminal } = require('./me')
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -38,8 +39,12 @@ class Body extends EventEmitter {
   start () {
     if (this.stopping) return
     const { host, port = 25565, version = '1.20.1', forge: isForge = true } = this.profile.server
+    let connect
+    // 設定の間違いは、やり直しても直らない
+    try { connect = makeConnect(this.profile.server) } catch (e) { this.stopping = true; this.fatal = e.message; this.log(e.message); return }
+    this.abortConnect = connect?.abort
     const bot = mineflayer.createBot({
-      host, port, version, username: this.profile.username, auth: 'offline', hideErrors: true,
+      host, port, version, username: this.profile.username, auth: 'offline', hideErrors: true, connect,
       fakeHost: isForge ? `${host}\0FML3\0` : undefined, checkTimeoutInterval: 45000
     })
     this.bot = bot
@@ -53,6 +58,7 @@ class Body extends EventEmitter {
       this.cancel?.('切断された')
       if (was) this.note(`切断: ${reason}`)
       this.log(`切断: ${reason}`)
+      connect?.abort()
       try { bot.end() } catch {}
       if (this.stopping) return
       let wait = Math.min(60000, 5000 * 2 ** this.retry++)
@@ -130,6 +136,7 @@ class Body extends EventEmitter {
     this.stopping = true
     clearTimeout(this.timer)
     this.cancel?.('終了')
+    this.abortConnect?.()
     try { this.bot?.quit() } catch {}
   }
 
