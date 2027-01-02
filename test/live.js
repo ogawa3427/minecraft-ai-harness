@@ -57,6 +57,11 @@ const tests = [
   }],
   ['チャットと探し物', async () => { ok(await call('chat', { text: 'テスト' })); const r = ok(await call('find_block', { block: 'チェスト' })); need(r.found.some(f => f.pos.join() === CHEST.join()), r) }],
   ['知らない引数・名前は候補つきで断る', async () => { const a = await call('go', { x: 1 }); const b = await call('recipe', { item: 'あいまいな棒' }); need(!a.ok && !b.ok, [a, b]) }],
+  ['兎を連れて1段登る', async () => {
+    ok(await call('go', { to: [1004, 201, 1017] }))
+    const r = ok(await call('lead', { kind: 'rabbit', item: 'carrot', to: [1013, 202, 1017], wait: 150 })); need(r.gap < 3.7 && !r.note, r)
+    return `戻った回数${r.went_back}`
+  }],
   ['長い作業は番号を返し、止められる', async () => {
     const r = await call('go', { to: [1019, 201, 1019], wait: 0.3 }); need(r.ok && r.job && r.state === '実行中', r)
     const s = ok(await call('stop')); need(s.stopped, s)

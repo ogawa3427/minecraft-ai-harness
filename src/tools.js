@@ -1,6 +1,7 @@
 'use strict'
 // AIに見せる道具。説明・引数・実行を1か所にまとめる。
 // 体を動かすものは同時に1つだけ。長い作業は job 番号を返し、job で続きを見る。
+const { GoalThrow, GoalBehind, throwPitch } = require('./reach')
 const { Body, Cancelled, sleep, fmt, AIR, Vec3, goals } = require('./body')
 void Body
 
@@ -89,7 +90,9 @@ function make (body) {
   }
 
   async function waitJob (job, seconds = 45) {
-    await Promise.race([job.done, sleep(Math.min(Math.max(seconds, 0), 600) * 1000)])
+    let timer
+    await Promise.race([job.done, new Promise(resolve => { timer = setTimeout(resolve, Math.min(Math.max(seconds, 0), 600) * 1000) })])
+    clearTimeout(timer)
     const out = { ok: job.state === '完了' || job.state === '実行中', state: job.state, ...(job.result || {}) }
     if (job.error) out.error = job.error
     if (job.state === '実行中') Object.assign(out, { job: job.id, label: job.label, progress: job.progress, note: 'まだ続いている。job で結果を待てる' })
@@ -585,25 +588,81 @@ function make (body) {
     return { sleeping: true, note: '朝になると自動で起きる' }
   })
 
-  action('give', 'プレイヤーのそばへ行き、アイテムを投げて渡す。', { player: str('プレイヤー名'), item: ITEM, count: num('個数。省略で全部') }, ['player', 'item'], a => `渡す ${a.item}`, async (a, { signal }) => {
+  action('give', 'プレイヤーのそばへ行き、アイテムを投げて渡す。相手が拾った数を確かめ、足りなければ失敗を返す。', { player: str('プレイヤー名'), item: ITEM, count: num('個数。省略で全部') }, ['player', 'item'], a => `渡す ${a.item}`, async (a, { signal }) => {
     const bot = body.bot; const name = item(a.item)
-    const t = player(a.player)
-    await body.goNear(t.position.floored(), 2, { signal })
-    const before = body.counts()[name] || 0
-    if (!before) throw new Error(`${show(name)} を持っていない`)
-    // 足元へ投げる。胸の高さだと、拾えるようになる前（2秒）に相手を通り越して落ちる
-    await bot.lookAt(t.position.offset(0, 0.1, 0), true)
-    await sleep(200) // 向きがサーバーに届く前に投げると、前の向きへ飛ぶ
-    let received = false
-    const onCollect = who => { if (who.id === t.id) received = true }
-    bot.on('playerCollect', onCollect)
-    try {
-      await bot.toss(bot.registry.itemsByName[name].id, null, Math.min(a.count || before, before))
-      for (let i = 0; i < 20 && !received; i++) await sleep(200)
-    } finally { bot.off('playerCollect', onCollect) }
-    const gave = before - (body.counts()[name] || 0)
-    return received ? { gave, received } : { gave, received, note: '相手が拾うのを確認できていない。足元に落ちているかもしれない' }
+    player(a.player)
+    const start = body.counts()[name] || 0
+    if (!start) throw new Error(`${show(name)} を持っていない`)
+    const want = Math.min(a.count ?? start, start)
+    if (!(want >= 1)) throw new Error('個数は1以上にする')
+    let received = 0; let others = 0; let left = []
+    for (let tries = 0; tries < 3 && received + others < want; tries++) {
+      signal.throwIfAborted()
+      const r = await toss(a.player, name, want - received - others, signal)
+      received += r.received; others += r.others; left = r.left
+      if (!r.again) break // 投げた物を自分で拾ってしまった分だけ、もう一度投げる
+    }
+    if (received >= want) return { gave: received, received }
+    const why = [
+      left.length ? `${left.reduce((n, e) => n + e.count, 0)}個が ${fmt(left[0].at)} に落ちたまま` : received + others < want && '残りは手元に戻した（相手の持ち物がいっぱいか、拾える所にいない）',
+      others && `${others}個はほかの人などが拾った`,
+      `手元に${body.counts()[name] || 0}個`
+    ].filter(Boolean).join('、')
+    throw new Error(`${show(name)} を${want}個中${received}個しか渡せていない: ${why}`)
   })
+
+  /** 1回投げて、誰が何個拾ったかをサーバーの知らせで数える */
+  async function toss (who, name, count, signal) {
+    const bot = body.bot
+    // 近すぎると、拾えるようになった物（2秒後）を自分で拾い直してしまう。少し離れて投げる
+    const t = player(who)
+    const far = () => Math.hypot(t.position.x - bot.entity.position.x, t.position.z - bot.entity.position.z)
+    const level = h => Math.abs(t.position.y - bot.entity.position.y) <= h
+    if (far() < 2 || far() > 3 || !level(0.6) || !clear(bot.entity.position, t.position)) {
+      // 段差があると角に当たって戻るので、同じ高さの所を先に探す
+      const to = h => body.walk(new GoalThrow(t.position, n => clear(n, t.position), h), { signal, timeout: 30000 })
+      try { await to(0.6).catch(e => { signal.throwIfAborted(); return to(1.1) }) } catch (e) {
+        signal.throwIfAborted()
+        if (far() < 1.7 || far() > 3.5 || !level(1.5)) throw new Error(`渡すのにちょうどよい所（相手から2〜3マス）へ行けない: ${e.message}`)
+      }
+    }
+    if (!bot.players[who]?.entity) throw new Error(`${who} が見えなくなった`)
+    const dy = t.position.y - bot.entity.position.y
+    const pitch = throwPitch(far(), dy)
+    await bot.lookAt(bot.entity.position.offset(0, 1.62, 0).plus(new Vec3(t.position.x - bot.entity.position.x, 0, t.position.z - bot.entity.position.z).normalize().scaled(Math.cos(pitch)).offset(0, Math.sin(pitch), 0)), true)
+    await sleep(200) // 向きがサーバーに届く前に投げると、前の向きへ飛ぶ
+    const old = new Set(Object.keys(bot.entities))
+    const got = { target: 0, self: 0, others: 0 }; const mine = {}
+    const onCollect = p => {
+      const drop = bot.entities[p.collectedEntityId]?.getDroppedItem?.()
+      if (drop ? drop.name !== name : old.has(String(p.collectedEntityId))) return
+      const by = p.collectorEntityId === bot.entity.id ? 'self' : p.collectorEntityId === bot.players[who]?.entity?.id ? 'target' : 'others'
+      got[by] += p.pickupItemCount
+      if (by === 'self') mine[p.collectedEntityId] = p.pickupItemCount
+    }
+    const lying = () => Object.values(bot.entities).filter(e => !old.has(String(e.id)) && e.getDroppedItem?.()?.name === name)
+      .map(e => ({ id: e.id, count: e.getDroppedItem().count, at: e.position.floored() }))
+    bot._client.on('collect', onCollect)
+    try {
+      await bot.toss(bot.registry.itemsByName[name].id, null, count)
+      for (let i = 0; i < 30 && got.target + got.self + got.others < count; i++) { signal.throwIfAborted(); await sleep(200) }
+      const again = got.self > 0
+      // 一部だけ拾われたとき、サーバーは何も知らせず、残りの数も古いまま。残りを自分で拾い、減った分を渡せた数とする
+      for (const e of lying()) {
+        try { await body.goNear(e.at, 0, { signal, timeout: 8000 }) } catch { signal.throwIfAborted() }
+        for (let i = 0; i < 10 && bot.entities[e.id]; i++) await sleep(200)
+        if (mine[e.id] !== undefined) got.target += Math.max(0, e.count - mine[e.id])
+      }
+      await sleep(200) // 持ち物の数が届くのを待つ
+      return { received: Math.min(got.target, count), others: got.others, again, left: lying() }
+    } finally { bot._client.off('collect', onCollect) }
+  }
+
+  /** a に立つ人から b に立つ人へ、胸の高さで遮る物がないか */
+  function clear (a, b) {
+    const from = new Vec3(a.x, a.y + 1.3, a.z); const d = new Vec3(b.x, b.y + 1, b.z).minus(from)
+    return !body.bot.world.raycast(from, d.normalize(), d.norm())
+  }
 
   action('attack', '生き物を倒す。プレイヤーは攻撃しない。', { id: num('observe に出る id'), kind: str('種類の名前。近い方から1体'), item: str('使う武器。省くと剣か斧') }, [], () => '戦う', async (a, { signal }) => {
     const bot = body.bot
@@ -663,7 +722,7 @@ function make (body) {
     return { target: t.name, items: diff(before) }
   })
 
-  action('lead', '好物を手に持って、動物1匹を連れて歩く（兎にニンジン、羊や牛に小麦など）。離れたら止まって待ち、来なければ迎えに戻る。', {
+  action('lead', '好物を手に持って、動物1匹を連れて歩く（兎にニンジン、羊や牛に小麦など）。離れたら止まって待ち、来なければ迎えに戻る。兎は1段ごとに続く階段が苦手で時間がかかる（Carry On があれば carry が速い）。', {
     id: num('observe に出る id'), kind: str('種類の名前。近い方から1体'), item: str('手に持つ好物'), to: POS, path: { type: 'array', items: POS, description: '途中の場所も順に通るとき。to の代わりに使う' }
   }, ['item'], () => '動物を連れて歩く', async (a, { signal }) => {
     const bot = body.bot
@@ -679,28 +738,61 @@ function make (body) {
       if (!e) throw new Error(`動物を見失った。今 ${fmt(bot.entity.position.floored())}`)
       return e.position.distanceTo(bot.entity.position)
     }
-    // 近いほど動物は自分の通った所をなぞる。離れて呼ぶと、段差のある近道へ向かって引っかかる（兎は1段の登りが苦手）
+    // 近いほど動物は自分の通った所をなぞる。離れて呼ぶと、段差のある近道へ向かって引っかかる
     const FAR = 3.6; const NEAR = 2.9
     let back = 0; let fails = 0; let same = 0; let last = null; let i = 0
     const at = e => fmt(e.position.floored())
     const stuck = why => new Error(`${why}。${i}/${points.length} か所目まで通過。自分 ${at(bot.entity)}、動物 ${bot.entities[id] ? at(bot.entities[id]) : '不明'}`)
-    while (i < points.length) {
+    // 動物が段の下にいるか（跳ねている分は数えない）
+    const below = () => bot.entity.position.y - Math.floor(bot.entities[id].position.y + 0.1) > 0.4
+    const arrived = () => bot.entity.position.distanceTo(points[i].offset(0.5, 0, 0.5)) <= 1.2
+    // 2.5マスより近ければ動物は満足して止まる。最後の場所では、段の下に残して終わらない
+    const far = () => gap() > (i === points.length - 1 && arrived() && below() ? 2.6 : FAR)
+    // 近づいている間は待つ。1.6秒ほど横に動かなければ、来ないとみなす
+    const wait = async () => {
+      let p = bot.entities[id]?.position.clone(); let still = 0
+      while ((gap() > NEAR || far()) && still < 8) {
+        signal.throwIfAborted()
+        await sleep(200)
+        const q = bot.entities[id]?.position
+        if (q && Math.hypot(q.x - p.x, q.z - p.z) > 0.3) { p = q.clone(); still = 0 } else still++
+      }
+      return !far()
+    }
+    while (true) {
       signal.throwIfAborted()
-      const to = points[i]
-      if (bot.entity.position.distanceTo(to.offset(0.5, 0, 0.5)) <= 1.2) { i++; continue }
       if (bot.heldItem?.name !== it) await body.hold(it)
-      for (let k = 0; k < 16 && gap() > NEAR; k++) { signal.throwIfAborted(); await sleep(200) }
-      if (gap() > FAR) {
-        // 迎えに戻り、動物に一番近い途中の場所からやり直す
-        const e = bot.entities[id]
-        same = last && last.distanceTo(e.position) < 1 ? same + 1 : 0
-        last = e.position.clone()
-        if (same >= 4) throw stuck('動物が同じ場所から動かない')
-        if (++back > 40) throw stuck('動物が何度もついて来なくなった')
-        try { await body.goNear(e.position.floored(), 1, { signal, timeout: 15000 }) } catch { signal.throwIfAborted() }
-        i = points.reduce((m, q, k) => q.distanceTo(e.position) < points[m].distanceTo(e.position) ? k : m, 0)
+      const came = await wait()
+      if (!came) {
+        const e = bot.entities[id]; const p = e.position.clone()
+        same = last && Math.hypot(last.x - p.x, last.z - p.z) < 1.5 ? same + 1 : 0
+        last = p
+        if (same >= 15) throw stuck('動物が同じ場所から動かない')
+        if (++back > 60) throw stuck('動物が何度もついて来なくなった')
+        // 兎は段のすぐ手前で止まると、低くしか跳べず登れなくなる（ゲーム側の癖）。
+        // 上で待っても直らないので、動物の後ろまで下がって引き戻し、助走の位置を変えて登り直させる。
+        // 下がる距離が決まっていると同じ所に着地し続けるので、毎回ばらけさせる
+        let pulled = false
+        if (below()) {
+          // 続く階段では、まっすぐ引くと1段下まで落ちる。横へも引いて、同じ段の上で助走し直させる
+          const from = bot.entity.position.clone()
+          for (const turn of [(Math.random() - 0.5) * Math.PI, 0]) {
+            if (pulled) break
+            try { await body.walk(new GoalBehind(p, from, 2.8 + Math.random() * 1.7, turn), { signal, timeout: 15000 }); pulled = true } catch { signal.throwIfAborted() }
+          }
+        }
+        if (!pulled) try { await body.goNear(p.floored(), 1, { signal, timeout: 15000 }) } catch { signal.throwIfAborted() }
+        await wait()
+        // 動物に一番近い途中の場所からやり直す
+        const q = bot.entities[id]?.position || p
+        i = points.reduce((m, v, k) => v.distanceTo(q) < points[m].distanceTo(q) ? k : m, 0)
         if (i < points.length - 1) i++
-        await sleep(500)
+      }
+      // 着いた所でも動物が来ているのを確かめてから、次へ進む
+      if (arrived()) {
+        if (far()) continue
+        if (++i < points.length) continue
+        return { animal: first.name, id, gap: +gap().toFixed(1), went_back: back, ...(below() && { note: '動物はすぐ横の段の下にいる。もう少し先まで歩けば登ってくる' }) }
       }
       const hop = new AbortController()
       const watch = setInterval(() => { const e = bot.entities[id]; if (!e || signal.aborted || e.position.distanceTo(bot.entity.position) > FAR) hop.abort(new Cancelled('動物を待つ')) }, 50)
@@ -709,8 +801,6 @@ function make (body) {
         if (!hop.signal.aborted && ++fails > 3) throw stuck(`道を進めない: ${e.message}`)
       } finally { clearInterval(watch) }
     }
-    for (let k = 0; k < 20 && gap() > NEAR; k++) { signal.throwIfAborted(); await sleep(250) }
-    return { animal: first.name, id, gap: +gap().toFixed(1), went_back: back }
   })
 
   action('carry', '動物を両手で抱えて運ぶ（MOD「Carry On」が要る。子どもは持てない）。id か kind で抱え、at でその地面に下ろす。抱えている間は他の物を持てない。', {

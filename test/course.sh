@@ -36,6 +36,10 @@ setblock 1017 200 1011 water
 setblock 1016 201 1003 obsidian
 setblock 1018 201 1000 stone_bricks
 setblock 1018 202 1000 lever[face=floor]
+fill 1008 201 1015 1015 201 1019 stone
+kill @e[type=rabbit,x=1005,y=201,z=1005,distance=..60]
+summon rabbit 1002.5 201 1017.5 {Tags:["mch"]}
+give HarnessTest carrot 16
 say MCH_COURSE_OK
 F
 "$TS" cmd "$2" reload

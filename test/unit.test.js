@@ -88,3 +88,128 @@ test('昆布の生えた海も、水面を泳いで渡る道が見つかる', ()
   assert.equal(r.status, 'success')
   assert.ok(r.path.every(p => p.y >= 62))
 })
+
+// ---- give と lead。ゲームの代わりに、決まった動きをする小さな世界を使う ----
+const { Vec3 } = require('vec3')
+const { GoalThrow, GoalBehind, throwDistance, throwPitch } = require('../src/reach')
+function world ({ floor = () => 0, onToss = () => {}, bag = 10 } = {}) {
+  const EventEmitter = require('events')
+  const inv = [{ name: 'bread', count: bag }, { name: 'carrot', count: 5 }]
+  const bot = new EventEmitter()
+  Object.assign(bot, {
+    entity: { id: 1, position: new Vec3(0.5, 0, 0.5) },
+    entities: {}, players: {}, username: 'me', _client: new EventEmitter(),
+    registry: { itemsByName: { bread: { id: 1 }, carrot: { id: 2 } } },
+    world: { raycast: () => null }, nearestEntity: f => Object.values(bot.entities).find(f) || null, clearControlStates () {}, lookAt: async () => {},
+    toss: async (type, meta, n) => { inv[0].count -= n; onToss(n) }
+  })
+  bot.entities[1] = bot.entity
+  const body = Object.assign(new EventEmitter(), {
+    bot, profile: {}, events: [], chat: [], chatSeq: 0, online: true, need: () => bot, close () {},
+    pack: { search: q => [q], resolve: q => q, show: n => n },
+    counts: () => Object.fromEntries(inv.map(i => [i.name, i.count])),
+    hold: async n => { bot.heldItem = { name: n } },
+    // 近い順に探し、条件に合うマスへ一瞬で移る
+    walk: async goal => {
+      const me = bot.entity.position; let best = null
+      for (let x = -15; x <= 15; x++) for (let z = -15; z <= 15; z++) { const n = new Vec3(x, floor(x), z); if (goal.isEnd(n) && (!best || n.distanceTo(me) < best.distanceTo(me))) best = n }
+      if (!best) throw new Error('通れる道がない')
+      bot.entity.position = best.offset(0.5, 0, 0.5)
+    },
+    goNear: async v => { bot.entity.position = v.offset(0.5, 0, 0.5) }
+  })
+  const drop = (id, count) => { bot.entities[id] = { id, name: 'item', position: new Vec3(3, 0, 0), getDroppedItem: () => ({ name: 'bread', count }) } }
+  const collect = (id, who, n, gone = true) => { bot._client.emit('collect', { collectedEntityId: id, collectorEntityId: who, pickupItemCount: n }); if (who === 1) inv[0].count += n; if (gone) delete bot.entities[id] }
+  bot.players.friend = { entity: bot.entities[2] = { id: 2, type: 'player', position: new Vec3(3.5, 0, 0.5) } }
+  return { bot, body, inv, drop, collect, tools: require('../src/tools').make(body) }
+}
+
+test('投げる向きは、2〜3マス先の相手の足元で止まるように決まる', () => {
+  for (const d of [2, 2.5, 3]) assert.ok(Math.abs(throwDistance(throwPitch(d)) - d) < 0.15)
+})
+test('渡す所は近すぎず遠すぎず、段差と見通しも見る', () => {
+  const g = new GoalThrow(new Vec3(0.5, 0, 0.5), n => n.z < 1, 0.6)
+  assert.ok(g.isEnd(new Vec3(2, 0, -1)))
+  assert.ok(!g.isEnd(new Vec3(1, 0, 0))); assert.ok(!g.isEnd(new Vec3(4, 0, 0))); assert.ok(!g.isEnd(new Vec3(2, 1, -1))); assert.ok(!g.isEnd(new Vec3(0, 0, 2)))
+})
+test('引き戻す所は、動物をはさんで段と反対側', () => {
+  const g = new GoalBehind(new Vec3(5.7, 0.3, 0.5), new Vec3(9.5, 1, 0.5), 3)
+  assert.ok(g.isEnd(new Vec3(2, 0, 0))); assert.ok(!g.isEnd(new Vec3(4, 0, 0))); assert.ok(!g.isEnd(new Vec3(9, 1, 0)))
+})
+test('give: 相手が拾った数を返す。近すぎるときは離れてから投げる', async () => {
+  let gap
+  const w = world({ onToss: n => { gap = w.bot.entity.position.distanceTo(w.bot.entities[2].position); w.drop(9, n); setTimeout(() => w.collect(9, 2, n), 50) } })
+  w.bot.entity.position = new Vec3(3, 0, 0.5)
+  const r = await w.tools.call('give', { player: 'friend', item: 'bread', count: 4 })
+  assert.equal(r.state, '完了'); assert.equal(r.received, 4); assert.ok(gap >= 2, String(gap))
+})
+test('give: 投げた物が全部自分に戻ったら、やり直したうえで失敗と言う', async () => {
+  let n = 0
+  const w = world({ onToss: c => { n++; w.drop(9, c); setTimeout(() => w.collect(9, 1, c), 50) } })
+  const r = await w.tools.call('give', { player: 'friend', item: 'bread', count: 2 })
+  assert.equal(r.ok, false); assert.equal(r.state, '失敗'); assert.match(r.error, /2個中0個/); assert.equal(n, 3)
+})
+test('give: 一部しか受け取られなければ、残りを拾い直して数え、失敗と言う', async () => {
+  const w = world({ onToss: n => w.drop(9, n) })
+  const near = w.body.goNear
+  w.body.goNear = async v => { await near(v); w.collect(9, 1, 2) } // 5個のうち3個は、知らせなしに相手へ入っていた
+  const r = await w.tools.call('give', { player: 'friend', item: 'bread', count: 5 })
+  assert.equal(r.state, '失敗'); assert.match(r.error, /5個中3個/); assert.equal(w.inv[0].count, 7)
+})
+test('give: ほかの人や別の物を拾った知らせを、渡せた数に入れない', async () => {
+  const w = world({
+    onToss: n => {
+      w.bot.entities[8] = { id: 8, name: 'item', position: new Vec3(3, 0, 0), getDroppedItem: () => ({ name: 'egg', count: 1 }) }
+      w.drop(9, n); setTimeout(() => { w.collect(8, 2, 1); w.collect(9, 77, n) }, 50)
+    }
+  })
+  const r = await w.tools.call('give', { player: 'friend', item: 'bread', count: 1 })
+  assert.equal(r.state, '失敗'); assert.match(r.error, /1個中0個.*ほかの人/)
+})
+
+/** 待ち時間を8分の1にして動かす */
+async function fast (fn) {
+  const real = { setTimeout, setInterval }
+  globalThis.setTimeout = (f, ms, ...a) => real.setTimeout(f, ms / 8, ...a)
+  globalThis.setInterval = (f, ms, ...a) => real.setInterval(f, ms / 8, ...a)
+  try { await fn() } finally { Object.assign(globalThis, real) }
+}
+/** 段(x=6)の手前で止まると、手前へ引き戻されるまで登れない兎。climbs=false なら、ずっと登れない */
+function rabbit (climbs) {
+  const floor = x => x >= 6 ? 1 : 0
+  const w = world({ floor }); let run = false
+  const r = w.bot.entities[5] = { id: 5, name: 'rabbit', type: 'animal', position: new Vec3(-1.5, 0, 0.5) }
+  const timer = setInterval(() => {
+    const d = w.bot.entity.position.x - r.position.x
+    if (w.bot.entity.position.distanceTo(r.position) < 2.5) return
+    let x = r.position.x + Math.sign(d) * 0.5
+    if (d < 0) run = climbs
+    if (x > 5.7 && r.position.y === 0 && !run) x = 5.7
+    r.position = new Vec3(x, floor(Math.floor(x)), 0.5)
+  }, 100)
+  // 人は1マスずつ歩き、途中でやめられる
+  w.body.goNear = async (v, range, { signal }) => {
+    for (;;) {
+      const p = w.bot.entity.position; const d = v.x + 0.5 - p.x
+      if (signal.aborted) throw signal.reason
+      if (Math.abs(d) < 0.6) return
+      const x = p.x + Math.sign(d); w.bot.entity.position = new Vec3(x, floor(Math.floor(x)), v.z + 0.5)
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+  }
+  return { w, r, end: () => clearInterval(timer) }
+}
+test('lead: 段の下で止まった動物を、後ろへ引き戻して登らせる', () => fast(async () => {
+  const { w, r, end } = rabbit(true)
+  try {
+    const q = await w.tools.call('lead', { kind: 'rabbit', item: 'carrot', to: [10, 1, 0], wait: 600 })
+    assert.equal(q.state, '完了', q.error); assert.ok(q.went_back >= 1); assert.equal(r.position.y, 1)
+  } finally { end() }
+}))
+test('lead: どうしても登れない動物を置いて「完了」と言わない', () => fast(async () => {
+  const { w, end } = rabbit(false)
+  try {
+    const q = await w.tools.call('lead', { kind: 'rabbit', item: 'carrot', to: [10, 1, 0], wait: 600 })
+    assert.equal(q.state, '失敗'); assert.match(q.error, /動かない/)
+  } finally { end() }
+}))
