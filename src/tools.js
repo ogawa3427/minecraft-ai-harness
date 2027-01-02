@@ -835,12 +835,14 @@ function make (body) {
     return { carrying: t.name }
   })
 
-  tool('chat', 'ゲーム内チャットで話す。', { text: str('話す文。1行') }, ['text'], async a => {
+  tool('chat', 'ゲーム内チャットで話す。to を付けると、その人だけに /msg で送る（届いた /msg は「名前(/msg): 文」と出る）。', { text: str('話す文。1行'), to: str('この人だけに送る。省くと全員') }, ['text'], async a => {
     const bot = body.need()
     const text = String(a.text).replace(/\s*\n\s*/g, ' ').trim()
     if (!text) throw new Error('文が空')
     if (text.startsWith('/') && !p.allow_commands) throw new Error('コマンドは設定ファイルの allow_commands が要る')
-    for (let i = 0; i < text.length; i += 240) { bot.chat(text.slice(i, i + 240)); await sleep(300) }
+    if (a.to !== undefined && !bot.players[a.to]) throw new Error(`${a.to} はオンラインにいない`)
+    const head = a.to === undefined ? '' : `/msg ${a.to} `
+    for (let i = 0; i < text.length; i += 220) { bot.chat(head + text.slice(i, i + 220)); await sleep(300) }
     return { ok: true }
   })
 

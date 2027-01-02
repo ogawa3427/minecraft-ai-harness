@@ -110,12 +110,14 @@ class Body extends EventEmitter {
       this.log(`入った ${fmt(bot.entity.position)}`)
       this.emit('online')
     })
-    bot.on('chat', (from, text) => {
-      if (from === bot.username) return
+    const heard = (from, text) => {
       this.chat.push({ n: ++this.chatSeq, at: Date.now(), from, text })
       if (this.chat.length > 200) this.chat.shift()
       this.emit('chat')
-    })
+    }
+    bot.on('chat', (from, text) => { if (from !== bot.username) heard(from, text) })
+    // 自分だけに届いた /msg。みんなへの発言と区別がつくように印を付ける
+    bot.on('whisper', (from, text) => { if (from !== bot.username) heard(`${from}(/msg)`, text) })
     bot.on('health', () => {
       if (this.lastHealth !== undefined && bot.health < this.lastHealth - 0.5) this.note(`ダメージ: 体力 ${this.lastHealth.toFixed(0)}→${bot.health.toFixed(0)}`)
       this.lastHealth = bot.health
